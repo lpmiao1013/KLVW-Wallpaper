@@ -13,6 +13,8 @@ import com.klvw.wallpaper.data.model.WallpaperItem
 import com.klvw.wallpaper.data.model.WallpaperTarget
 import coil3.SingletonImageLoader
 import coil3.memory.MemoryCache
+import com.klvw.wallpaper.data.prefs.MediaDisplayOverride
+import com.klvw.wallpaper.data.prefs.MediaDisplayOverrideStore
 import com.klvw.wallpaper.data.prefs.SettingsPreferences
 import com.klvw.wallpaper.data.prefs.ShuffleHistoryManager
 import com.klvw.wallpaper.data.prefs.WallpaperHistoryEntry
@@ -119,10 +121,16 @@ class WallpaperViewModel @Inject constructor(
     private val presetManager: PresetManager,
     private val schemeResolver: WallpaperSchemeResolver,
     private val shuffleHistoryManager: ShuffleHistoryManager,
-    private val wallpaperHistoryStore: WallpaperHistoryStore
+    private val wallpaperHistoryStore: WallpaperHistoryStore,
+    private val mediaDisplayOverrideStore: MediaDisplayOverrideStore
 ) : ViewModel() {
 
     val sharpnessLogs = sharpnessLogStore.entries
+
+    /** Per-file display overrides (scale now; rotation later). */
+    val mediaDisplayOverrides: StateFlow<Map<String, MediaDisplayOverride>> =
+        mediaDisplayOverrideStore.overrides
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
 
     /**
      * History list for UI. When folder-hide mode is on, entries from privacy-marked folders
@@ -1015,6 +1023,7 @@ class WallpaperViewModel @Inject constructor(
                     VideoPlaybackPositions.clear(uriKey)
                     shuffleHistoryManager.forgetUri(uriKey)
                     wallpaperHistoryStore.removeByFileUri(uriKey)
+                    mediaDisplayOverrideStore.remove(uriKey)
                     if (item.type == FolderType.STATIC) {
                         staticImageRepository.remove(item.uri)
                     }
@@ -1135,6 +1144,17 @@ class WallpaperViewModel @Inject constructor(
 
     fun setWallpaperScaleMode(value: String) {
         viewModelScope.launch { prefs.setWallpaperScaleMode(value) }
+    }
+
+    /**
+     * Per-file scale override. Pass null / blank to clear and follow global again.
+     * Values: fill | fit | stretch.
+     */
+    fun setItemScaleMode(fileUri: String, scaleMode: String?) {
+        if (fileUri.isBlank()) return
+        viewModelScope.launch {
+            mediaDisplayOverrideStore.setScaleMode(fileUri, scaleMode)
+        }
     }
 
     fun setRotateMismatchEnabled(enabled: Boolean) {
