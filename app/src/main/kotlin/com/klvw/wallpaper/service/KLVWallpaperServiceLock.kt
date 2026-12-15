@@ -14,6 +14,7 @@ import android.service.wallpaper.WallpaperService
 import android.view.SurfaceHolder
 import com.klvw.wallpaper.data.model.VideoSharpnessMode
 import com.klvw.wallpaper.data.model.WallpaperScaleMode
+import com.klvw.wallpaper.data.prefs.MediaDisplayOverrideStore
 import com.klvw.wallpaper.data.prefs.SettingsPreferences
 import com.klvw.wallpaper.service.renderer.EGLImageRenderer
 import com.klvw.wallpaper.service.renderer.VideoPlaybackPositions
@@ -46,6 +47,7 @@ class KLVWallpaperServiceLock : WallpaperService() {
     @Inject lateinit var prefs: SettingsPreferences
     @Inject lateinit var displayUtils: DisplayUtils
     @Inject lateinit var sharpnessLogStore: SharpnessLogStore
+    @Inject lateinit var mediaDisplayOverrides: MediaDisplayOverrideStore
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -183,13 +185,19 @@ class KLVWallpaperServiceLock : WallpaperService() {
             collectorJob?.cancel()
             collectorJob = scope.launch {
                 combine(
-                    prefs.lockWallpaperState,
-                    prefs.wallpaperScaleMode,
+                    combine(
+                        prefs.lockWallpaperState,
+                        prefs.wallpaperScaleMode,
+                        mediaDisplayOverrides.overrides
+                    ) { state, scale, ov -> Triple(state, scale, ov) },
                     prefs.rotateMismatchEnabled,
                     prefs.rotateMismatchCw,
                     prefs.videoSharpnessMode
-                ) { state, scale, rotateEn, rotateCw, sharpness ->
-                    LockCollectParams(state.first, state.second, scale, rotateEn, rotateCw, sharpness)
+                ) { triple, rotateEn, rotateCw, sharpness ->
+                    val (state, globalScale, ov) = triple
+                    val uri = state.first
+                    val scale = MediaDisplayOverrideStore.resolveScalePref(uri, globalScale, ov)
+                    LockCollectParams(uri, state.second, scale, rotateEn, rotateCw, sharpness)
                 }.collect { q ->
                     try {
                         resizeJob?.cancel()

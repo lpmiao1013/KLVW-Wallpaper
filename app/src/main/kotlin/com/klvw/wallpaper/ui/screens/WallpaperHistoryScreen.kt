@@ -324,9 +324,12 @@ fun WallpaperHistorySettingsScreen(
         )
     }
 
+    val mediaOverrides by viewModel.mediaDisplayOverrides.collectAsStateWithLifecycle()
+
     previewEntry?.let { entry ->
         val item = entry.toWallpaperItem()
         if (item != null) {
+            val uriKey = item.uri.toString()
             MediaPreviewDialog(
                 item = item,
                 onDismiss = { previewEntry = null },
@@ -352,6 +355,10 @@ fun WallpaperHistorySettingsScreen(
                 },
                 onWriteReauthorize = { toAuth, tree, onDone ->
                     viewModel.onFolderWriteReauthorized(toAuth, tree, onDone)
+                },
+                scaleOverride = mediaOverrides[uriKey]?.scaleMode,
+                onScaleOverrideChange = { mode ->
+                    viewModel.setItemScaleMode(uriKey, mode)
                 }
             )
         } else {
