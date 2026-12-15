@@ -359,6 +359,10 @@ fun WallpaperHistorySettingsScreen(
                 scaleOverride = mediaOverrides[uriKey]?.scaleMode,
                 onScaleOverrideChange = { mode ->
                     viewModel.setItemScaleMode(uriKey, mode)
+                },
+                rotateOverride = mediaOverrides[uriKey]?.rotateMode,
+                onRotateOverrideChange = { mode ->
+                    viewModel.setItemRotateMode(uriKey, mode)
                 }
             )
         } else {

@@ -37,20 +37,16 @@ object WallpaperLayout {
 
     /**
      * Layout [src] onto a screen-sized bitmap according to [mode].
-     * Optional 90° rotation when [rotateCw] is non-null.
+     * [rotateDegreesCw] is clockwise degrees (0 / 90 / 180 / 270).
      */
     fun layoutToScreen(
         src: Bitmap,
         screenW: Int,
         screenH: Int,
         mode: WallpaperScaleMode,
-        rotateCw: Boolean?
+        rotateDegreesCw: Int = 0
     ): Bitmap {
-        val working = if (rotateCw != null) {
-            rotate90(src, clockwise = rotateCw).also { if (it !== src) { /* keep src ownership with caller */ } }
-        } else {
-            src
-        }
+        val working = rotateDegrees(src, rotateDegreesCw)
         // If we created a rotated copy, recycle it after composing; never recycle [src] here.
         val recycledRotated = working !== src
 
@@ -90,16 +86,22 @@ object WallpaperLayout {
         return out
     }
 
-    fun rotate90(src: Bitmap, clockwise: Boolean): Bitmap {
-        val m = Matrix().apply {
-            postRotate(if (clockwise) 90f else -90f)
-        }
+    fun rotate90(src: Bitmap, clockwise: Boolean): Bitmap =
+        rotateDegrees(src, if (clockwise) 90 else 270)
+
+    /** Clockwise rotation; 0 returns [src] unchanged. */
+    fun rotateDegrees(src: Bitmap, degreesCw: Int): Bitmap {
+        val d = ((degreesCw % 360) + 360) % 360
+        if (d == 0) return src
+        val m = Matrix().apply { postRotate(d.toFloat()) }
         return Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, true)
     }
 
-    /** Effective display size after optional 90° turn (for video decisions). */
-    fun effectiveSize(w: Int, h: Int, rotate: Boolean): Pair<Int, Int> =
-        if (rotate) h to w else w to h
+    /** Effective display size after optional 90°/270° turn (for video decisions). */
+    fun effectiveSize(w: Int, h: Int, rotateDegreesCw: Int): Pair<Int, Int> {
+        val d = ((rotateDegreesCw % 360) + 360) % 360
+        return if (d == 90 || d == 270) h to w else w to h
+    }
 
     /**
      * Destination rect in screen pixels for [contentW]x[contentH] under [mode].

@@ -459,6 +459,10 @@ fun WallpaperPickerScreen(viewModel: WallpaperViewModel) {
             scaleOverride = overrides[uriKey]?.scaleMode,
             onScaleOverrideChange = { mode ->
                 viewModel.setItemScaleMode(uriKey, mode)
+            },
+            rotateOverride = overrides[uriKey]?.rotateMode,
+            onRotateOverrideChange = { mode ->
+                viewModel.setItemRotateMode(uriKey, mode)
             }
         )
     }
@@ -586,7 +590,10 @@ internal fun MediaPreviewDialog(
     onWriteReauthorize: ((WallpaperItem, Uri, (Boolean, String?, WallpaperItem?) -> Unit) -> Unit)? = null,
     /** null = follow global scale; otherwise fill|fit|stretch */
     scaleOverride: String? = null,
-    onScaleOverrideChange: ((String?) -> Unit)? = null
+    onScaleOverrideChange: ((String?) -> Unit)? = null,
+    /** null = follow global auto-rotate; otherwise off|90|180|270 (CW) */
+    rotateOverride: String? = null,
+    onRotateOverrideChange: ((String?) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val config = LocalConfiguration.current
@@ -962,41 +969,78 @@ internal fun MediaPreviewDialog(
             }
         }
 
-        if (onScaleOverrideChange != null) {
+        if (onScaleOverrideChange != null || onRotateOverrideChange != null) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
                     .background(Color(0xFF1A1A1A))
                     .padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text(
-                    "适应模式（仅此文件，优先于全局）",
-                    color = Color.White.copy(alpha = 0.85f),
-                    style = MaterialTheme.typography.labelMedium
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    listOf(
-                        null to "全局",
-                        "fill" to "填充",
-                        "fit" to "适应",
-                        "stretch" to "拉伸"
-                    ).forEach { (value, label) ->
-                        val selected = scaleOverride == value
-                        FilterChip(
-                            selected = selected,
-                            onClick = {
-                                if (!selected) onScaleOverrideChange(value)
-                            },
-                            label = {
-                                Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            },
-                            modifier = Modifier.weight(1f)
+                if (onScaleOverrideChange != null) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            "适应模式（仅此文件，优先于全局）",
+                            color = Color.White.copy(alpha = 0.85f),
+                            style = MaterialTheme.typography.labelMedium
                         )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(
+                                null to "全局",
+                                "fill" to "填充",
+                                "fit" to "适应",
+                                "stretch" to "拉伸"
+                            ).forEach { (value, label) ->
+                                val selected = scaleOverride == value
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = {
+                                        if (!selected) onScaleOverrideChange(value)
+                                    },
+                                    label = {
+                                        Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+                }
+                if (onRotateOverrideChange != null) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            "旋转（仅此文件，顺时针；优先于全局）",
+                            color = Color.White.copy(alpha = 0.85f),
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(
+                                null to "全局",
+                                "off" to "关闭",
+                                "90" to "90°",
+                                "180" to "180°",
+                                "270" to "270°"
+                            ).forEach { (value, label) ->
+                                val selected = rotateOverride == value
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = {
+                                        if (!selected) onRotateOverrideChange(value)
+                                    },
+                                    label = {
+                                        Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
                     }
                 }
             }

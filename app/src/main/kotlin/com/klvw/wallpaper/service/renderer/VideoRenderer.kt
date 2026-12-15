@@ -26,6 +26,7 @@ import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
 import com.klvw.wallpaper.data.model.VideoSharpnessMode
 import com.klvw.wallpaper.data.model.WallpaperScaleMode
+import com.klvw.wallpaper.data.prefs.MediaDisplayOverrideStore
 import com.klvw.wallpaper.util.DisplayUtils
 import com.klvw.wallpaper.util.SharpnessLogStore
 import java.nio.ByteBuffer
@@ -84,8 +85,11 @@ class VideoRenderer(
 
     private var scaleMode: WallpaperScaleMode = WallpaperScaleMode.FILL
     private var sharpnessMode: VideoSharpnessMode = VideoSharpnessMode.STANDARD
+    private var rotateOverride: String? = null
     private var rotateMismatchEnabled = false
     private var rotateMismatchCw = true
+    /** Final clockwise degrees after override/global resolve: 0 / 90 / 180 / 270. */
+    private var rotateDegreesCw = 0
     private var videoW = 0
     private var videoH = 0
     private var screenW = 0
@@ -99,11 +103,11 @@ class VideoRenderer(
         private const val TAG = "KLVW-Sharpness"
 
         /**
-         * Extra 90° UV turn for orientation mismatch — same matrices as
-         * WallpaperSwitcher (column-major):
-         * CW:  x' = y,     y' = 1 - x
-         * CCW: x' = 1 - y, y' = x
-         * Applied as R * SurfaceTextureMatrix so text is not mirrored.
+         * Extra UV turns — WallpaperSwitcher style (column-major), applied as
+         * R * SurfaceTextureMatrix so text is not mirrored.
+         * CW 90:  x' = y,     y' = 1 - x
+         * CW 180: x' = 1 - x, y' = 1 - y
+         * CW 270 (= CCW 90): x' = 1 - y, y' = x
          */
         private val EXTRA_ROTATE_90_CW = floatArrayOf(
             0f, -1f, 0f, 0f,
@@ -111,12 +115,27 @@ class VideoRenderer(
             0f, 0f, 1f, 0f,
             0f, 1f, 0f, 1f
         )
-        private val EXTRA_ROTATE_90_CCW = floatArrayOf(
+        private val EXTRA_ROTATE_180_CW = floatArrayOf(
+            -1f, 0f, 0f, 0f,
+            0f, -1f, 0f, 0f,
+            0f, 0f, 1f, 0f,
+            1f, 1f, 0f, 1f
+        )
+        private val EXTRA_ROTATE_270_CW = floatArrayOf(
             0f, 1f, 0f, 0f,
             -1f, 0f, 0f, 0f,
             0f, 0f, 1f, 0f,
             1f, 0f, 0f, 1f
         )
+
+        private fun extraRotateMatrix(degreesCw: Int): FloatArray? {
+            return when (((degreesCw % 360) + 360) % 360) {
+                90 -> EXTRA_ROTATE_90_CW
+                180 -> EXTRA_ROTATE_180_CW
+                270 -> EXTRA_ROTATE_270_CW
+                else -> null
+            }
+        }
     }
 
     private val playerListener = object : Player.Listener {
@@ -134,15 +153,29 @@ class VideoRenderer(
             if (videoSize.width > 0 && videoSize.height > 0) {
                 videoW = videoSize.width
                 videoH = videoSize.height
+                refreshRotateDegrees()
                 glHandler?.post { if (usingGlPath) requestDraw() }
             }
         }
+    }
+
+    private fun refreshRotateDegrees() {
+        rotateDegreesCw = MediaDisplayOverrideStore.resolveRotateDegreesCw(
+            rotateOverride,
+            videoW,
+            videoH,
+            screenW,
+            screenH,
+            rotateMismatchEnabled,
+            rotateMismatchCw
+        )
     }
 
     fun load(
         uri: Uri,
         holder: SurfaceHolder,
         scaleMode: WallpaperScaleMode = WallpaperScaleMode.FILL,
+        rotateOverride: String? = null,
         rotateMismatchEnabled: Boolean = false,
         rotateMismatchCw: Boolean = true,
         sharpnessMode: VideoSharpnessMode = VideoSharpnessMode.STANDARD
@@ -153,6 +186,7 @@ class VideoRenderer(
         surfaceHolder = holder
         currentUri = uri
         this.scaleMode = scaleMode
+        this.rotateOverride = rotateOverride
         this.rotateMismatchEnabled = rotateMismatchEnabled
         this.rotateMismatchCw = rotateMismatchCw
         this.sharpnessMode = sharpnessMode
@@ -168,6 +202,7 @@ class VideoRenderer(
         val probed = probeDisplaySize(uri)
         videoW = probed.first
         videoH = probed.second
+        refreshRotateDegrees()
         val startPositionMs = VideoPlaybackPositions.get(uri.toString())
         // User pin consumed once playback starts from it; pause may then advance the node.
         VideoPlaybackPositions.markUserStartApplied(uri.toString())
@@ -615,25 +650,23 @@ class VideoRenderer(
     private fun drawFrame() {
         val sw = screenW.coerceAtLeast(1)
         val sh = screenH.coerceAtLeast(1)
-        val vw = videoW.coerceAtLeast(1).toFloat()
-        val vh = videoH.coerceAtLeast(1).toFloat()
 
         // Same pipeline as WallpaperSwitcher: NDC video quad (UV origin bottom-left)
         // + optional R * SurfaceTextureMatrix. Our old top-left dest-rect UVs made
         // those R matrices mirror the whole frame.
-        val rotate = WallpaperLayout.shouldAutoRotate(
-            videoW, videoH, screenW, screenH, rotateMismatchEnabled
+        val (effW, effH) = WallpaperLayout.effectiveSize(
+            videoW.coerceAtLeast(1),
+            videoH.coerceAtLeast(1),
+            rotateDegreesCw
         )
-        val effW = if (rotate) vh else vw
-        val effH = if (rotate) vw else vh
         val verts = WallpaperLayout.computeVideoQuad(
-            effW, effH, sw.toFloat(), sh.toFloat(), scaleMode
+            effW.toFloat(), effH.toFloat(), sw.toFloat(), sh.toFloat(), scaleMode
         )
 
         Matrix.setIdentityM(mvpMatrix, 0)
-        if (rotate) {
-            val r = if (rotateMismatchCw) EXTRA_ROTATE_90_CW else EXTRA_ROTATE_90_CCW
-            Matrix.multiplyMM(texMatrix, 0, r, 0, stMatrix, 0)
+        val extra = extraRotateMatrix(rotateDegreesCw)
+        if (extra != null) {
+            Matrix.multiplyMM(texMatrix, 0, extra, 0, stMatrix, 0)
         } else {
             System.arraycopy(stMatrix, 0, texMatrix, 0, 16)
         }
