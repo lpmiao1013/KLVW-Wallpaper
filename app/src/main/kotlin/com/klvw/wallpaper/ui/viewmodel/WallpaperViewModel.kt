@@ -1157,6 +1157,17 @@ class WallpaperViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Per-file rotate override. Pass null / blank to follow global auto-rotate.
+     * Values: off | 90 | 180 | 270 (clockwise degrees).
+     */
+    fun setItemRotateMode(fileUri: String, rotateMode: String?) {
+        if (fileUri.isBlank()) return
+        viewModelScope.launch {
+            mediaDisplayOverrideStore.setRotateMode(fileUri, rotateMode)
+        }
+    }
+
     fun setRotateMismatchEnabled(enabled: Boolean) {
         viewModelScope.launch { prefs.setRotateMismatchEnabled(enabled) }
     }

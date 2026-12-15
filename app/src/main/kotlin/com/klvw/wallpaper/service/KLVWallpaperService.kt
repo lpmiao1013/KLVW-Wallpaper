@@ -46,6 +46,7 @@ private data class HomeCollectParams(
     val uri: String?,
     val isVideo: Boolean,
     val scale: String,
+    val rotateOverride: String?,
     val rotateEn: Boolean,
     val rotateCw: Boolean,
     val sharpness: String
@@ -81,6 +82,7 @@ class KLVWallpaperService : WallpaperService() {
         private var lastSurfaceH = 0
         @Volatile private var lastUri: String? = null
         @Volatile private var lastScaleMode: WallpaperScaleMode = WallpaperScaleMode.FILL
+        @Volatile private var lastRotateOverride: String? = null
         @Volatile private var lastRotateEn = false
         @Volatile private var lastRotateCw = true
 
@@ -213,7 +215,8 @@ class KLVWallpaperService : WallpaperService() {
                     val (state, globalScale, ov) = triple
                     val uri = state.first
                     val scale = MediaDisplayOverrideStore.resolveScalePref(uri, globalScale, ov)
-                    HomeCollectParams(uri, state.second, scale, rotateEn, rotateCw, sharpness)
+                    val rotateOv = MediaDisplayOverrideStore.rotateOverrideOf(uri, ov)
+                    HomeCollectParams(uri, state.second, scale, rotateOv, rotateEn, rotateCw, sharpness)
                 }.collect { q ->
                     try {
                         resizeJob?.cancel()
@@ -225,6 +228,7 @@ class KLVWallpaperService : WallpaperService() {
                         val sharpness = VideoSharpnessMode.fromPref(q.sharpness)
                         lastUri = uri
                         lastScaleMode = mode
+                        lastRotateOverride = q.rotateOverride
                         lastRotateEn = q.rotateEn
                         lastRotateCw = q.rotateCw
                         if (sharpness != VideoSharpnessMode.POWER) {
@@ -242,12 +246,25 @@ class KLVWallpaperService : WallpaperService() {
                                 applicationContext, displayUtils, sharpnessLogStore
                             )
                             videoRenderer!!.load(
-                                Uri.parse(uri), holder, mode, q.rotateEn, q.rotateCw, sharpness
+                                Uri.parse(uri),
+                                holder,
+                                mode,
+                                q.rotateOverride,
+                                q.rotateEn,
+                                q.rotateCw,
+                                sharpness
                             )
                         } else {
                             imageRenderer = EGLImageRenderer(applicationContext, displayUtils)
                             imageRenderer!!.load(
-                                Uri.parse(uri), holder, mode, q.rotateEn, q.rotateCw, sw, sh
+                                Uri.parse(uri),
+                                holder,
+                                mode,
+                                q.rotateOverride,
+                                q.rotateEn,
+                                q.rotateCw,
+                                sw,
+                                sh
                             )
                         }
                         loadColorsAsync(Uri.parse(uri), q.isVideo)
@@ -272,6 +289,7 @@ class KLVWallpaperService : WallpaperService() {
             }
             val uri = lastUri ?: return
             val mode = lastScaleMode
+            val rotateOverride = lastRotateOverride
             val rotateEn = lastRotateEn
             val rotateCw = lastRotateCw
             resizeJob?.cancel()
@@ -279,7 +297,14 @@ class KLVWallpaperService : WallpaperService() {
                 try {
                     val renderer = imageRenderer ?: return@launch
                     renderer.load(
-                        Uri.parse(uri), holder, mode, rotateEn, rotateCw, width, height
+                        Uri.parse(uri),
+                        holder,
+                        mode,
+                        rotateOverride,
+                        rotateEn,
+                        rotateCw,
+                        width,
+                        height
                     )
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e

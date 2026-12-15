@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.klvw.wallpaper.data.model.WallpaperScaleMode
+import com.klvw.wallpaper.service.renderer.WallpaperLayout
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -21,15 +22,18 @@ private val Context.mediaDisplayOverrideStore: DataStore<Preferences> by prefere
 
 /**
  * Per-file display overrides. Null fields mean "follow global".
- * [scaleMode] uses [WallpaperScaleMode.prefValue] when set.
+ *
+ * [scaleMode]: [WallpaperScaleMode.prefValue]
+ * [rotateMode]: `off` | `90` | `180` | `270` (fixed clockwise); null = global auto-rotate
  */
 data class MediaDisplayOverride(
-    val scaleMode: String? = null
+    val scaleMode: String? = null,
+    val rotateMode: String? = null
 )
 
 /**
- * URI-keyed overrides for wallpaper display (scale first; rotation can extend later).
- * Resolution: override > global. Missing / blank override keeps existing global behavior.
+ * URI-keyed overrides for wallpaper display.
+ * Resolution: per-file override > global. Missing override keeps existing global behavior.
  */
 @Singleton
 class MediaDisplayOverrideStore @Inject constructor(
@@ -55,6 +59,18 @@ class MediaDisplayOverrideStore @Inject constructor(
         }
     }
 
+    /** [rotateMode]: null/blank = global; `off`|`90`|`180`|`270`. */
+    suspend fun setRotateMode(fileUri: String, rotateMode: String?) {
+        if (fileUri.isBlank()) return
+        context.mediaDisplayOverrideStore.edit { prefs ->
+            val map = parse(prefs[key].orEmpty()).toMutableMap()
+            val normalized = normalizeRotateMode(rotateMode)
+            val next = (map[fileUri] ?: MediaDisplayOverride()).copy(rotateMode = normalized)
+            if (next.isEmpty()) map.remove(fileUri) else map[fileUri] = next
+            prefs[key] = encode(map)
+        }
+    }
+
     suspend fun remove(fileUri: String) {
         if (fileUri.isBlank()) return
         context.mediaDisplayOverrideStore.edit { prefs ->
@@ -66,6 +82,19 @@ class MediaDisplayOverrideStore @Inject constructor(
     }
 
     companion object {
+        const val ROTATE_OFF = "off"
+        const val ROTATE_90 = "90"
+        const val ROTATE_180 = "180"
+        const val ROTATE_270 = "270"
+
+        fun normalizeRotateMode(value: String?): String? {
+            val v = value?.trim()?.lowercase() ?: return null
+            return when (v) {
+                ROTATE_OFF, ROTATE_90, ROTATE_180, ROTATE_270 -> v
+                else -> null
+            }
+        }
+
         fun resolveScalePref(
             fileUri: String?,
             globalScale: String,
@@ -75,9 +104,45 @@ class MediaDisplayOverrideStore @Inject constructor(
             val override = overrides[fileUri]?.scaleMode?.takeIf { it.isNotBlank() } ?: return globalScale
             return WallpaperScaleMode.fromPref(override).prefValue
         }
+
+        /**
+         * Final clockwise degrees to apply (0 / 90 / 180 / 270).
+         * - override off → 0
+         * - override 90/180/270 → fixed CW
+         * - else global auto: mismatch → 90 CW or 270 CW (legacy CCW)
+         */
+        fun resolveRotateDegreesCw(
+            rotateOverride: String?,
+            srcW: Int,
+            srcH: Int,
+            screenW: Int,
+            screenH: Int,
+            globalEnabled: Boolean,
+            globalCw: Boolean
+        ): Int {
+            when (normalizeRotateMode(rotateOverride)) {
+                ROTATE_OFF -> return 0
+                ROTATE_90 -> return 90
+                ROTATE_180 -> return 180
+                ROTATE_270 -> return 270
+            }
+            if (!WallpaperLayout.shouldAutoRotate(srcW, srcH, screenW, screenH, globalEnabled)) {
+                return 0
+            }
+            return if (globalCw) 90 else 270
+        }
+
+        fun rotateOverrideOf(
+            fileUri: String?,
+            overrides: Map<String, MediaDisplayOverride>
+        ): String? {
+            if (fileUri.isNullOrBlank()) return null
+            return normalizeRotateMode(overrides[fileUri]?.rotateMode)
+        }
     }
 
-    private fun MediaDisplayOverride.isEmpty(): Boolean = scaleMode.isNullOrBlank()
+    private fun MediaDisplayOverride.isEmpty(): Boolean =
+        scaleMode.isNullOrBlank() && rotateMode.isNullOrBlank()
 
     private fun parse(json: String): Map<String, MediaDisplayOverride> {
         if (json.isBlank()) return emptyMap()
@@ -89,8 +154,9 @@ class MediaDisplayOverrideStore @Inject constructor(
                     val uri = keys.next()
                     val o = root.optJSONObject(uri) ?: continue
                     val scale = o.optString("scale").takeIf { it.isNotBlank() }
-                    if (scale != null) {
-                        put(uri, MediaDisplayOverride(scaleMode = scale))
+                    val rotate = normalizeRotateMode(o.optString("rotate").takeIf { it.isNotBlank() })
+                    if (scale != null || rotate != null) {
+                        put(uri, MediaDisplayOverride(scaleMode = scale, rotateMode = rotate))
                     }
                 }
             }
@@ -105,6 +171,7 @@ class MediaDisplayOverrideStore @Inject constructor(
             if (ov.isEmpty()) return@forEach
             val o = JSONObject()
             ov.scaleMode?.takeIf { it.isNotBlank() }?.let { o.put("scale", it) }
+            ov.rotateMode?.takeIf { it.isNotBlank() }?.let { o.put("rotate", it) }
             if (o.length() > 0) root.put(uri, o)
         }
         return root.toString()

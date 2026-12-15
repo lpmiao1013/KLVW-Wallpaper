@@ -14,6 +14,7 @@ import android.opengl.GLUtils
 import android.view.Surface
 import android.view.SurfaceHolder
 import com.klvw.wallpaper.data.model.WallpaperScaleMode
+import com.klvw.wallpaper.data.prefs.MediaDisplayOverrideStore
 import com.klvw.wallpaper.util.DisplayUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -45,6 +46,7 @@ class EGLImageRenderer(
         uri: Uri,
         holder: SurfaceHolder,
         scaleMode: WallpaperScaleMode = WallpaperScaleMode.FILL,
+        rotateOverride: String? = null,
         rotateMismatchEnabled: Boolean = false,
         rotateMismatchCw: Boolean = true,
         surfaceWidth: Int = 0,
@@ -67,12 +69,17 @@ class EGLImageRenderer(
         viewportH = targetH
         val bmp = withContext(Dispatchers.IO) {
             val decoded = decodeBitmap(uri, targetW, targetH) ?: return@withContext null
-            val rotate = if (WallpaperLayout.shouldAutoRotate(
-                    decoded.width, decoded.height, targetW, targetH, rotateMismatchEnabled
-                )
-            ) rotateMismatchCw else null
+            val degrees = MediaDisplayOverrideStore.resolveRotateDegreesCw(
+                rotateOverride,
+                decoded.width,
+                decoded.height,
+                targetW,
+                targetH,
+                rotateMismatchEnabled,
+                rotateMismatchCw
+            )
             WallpaperLayout.layoutToScreen(
-                decoded, targetW, targetH, scaleMode, rotate
+                decoded, targetW, targetH, scaleMode, degrees
             ).also {
                 if (it !== decoded) decoded.recycle()
             }
