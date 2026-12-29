@@ -32,20 +32,34 @@ class WallpaperRepository @Inject constructor(
             displayUtils.suggestDesiredWallpaperSize()
         }
         val isVideo = item.type == FolderType.VIDEO
+        val gridCells = item.gridCellUris.filter { it.isNotBlank() }
+        val useVideoGridApply = isVideo && gridCells.isNotEmpty()
         when (target) {
             WallpaperTarget.HOME -> {
                 prefs.homeWallpaperUri.first()?.let { prefs.savePreviousHome(it, prefs.homeIsVideo.first()) }
-                prefs.setHomeWallpaper(item.uri.toString(), isVideo)
+                if (useVideoGridApply) {
+                    prefs.setVideoGridCellsAndWallpaper(target, gridCells, item.uri.toString())
+                } else {
+                    prefs.setHomeWallpaper(item.uri.toString(), isVideo)
+                }
             }
             WallpaperTarget.LOCK -> {
                 prefs.lockWallpaperUri.first()?.let { prefs.savePreviousLock(it, prefs.lockIsVideo.first()) }
-                prefs.setLockWallpaper(item.uri.toString(), isVideo)
+                if (useVideoGridApply) {
+                    prefs.setVideoGridCellsAndWallpaper(target, gridCells, item.uri.toString())
+                } else {
+                    prefs.setLockWallpaper(item.uri.toString(), isVideo)
+                }
             }
             WallpaperTarget.BOTH -> {
                 prefs.homeWallpaperUri.first()?.let { prefs.savePreviousHome(it, prefs.homeIsVideo.first()) }
                 prefs.lockWallpaperUri.first()?.let { prefs.savePreviousLock(it, prefs.lockIsVideo.first()) }
-                prefs.setHomeWallpaper(item.uri.toString(), isVideo)
-                prefs.setLockWallpaper(item.uri.toString(), isVideo)
+                if (useVideoGridApply) {
+                    prefs.setVideoGridCellsAndWallpaper(target, gridCells, item.uri.toString())
+                } else {
+                    prefs.setHomeWallpaper(item.uri.toString(), isVideo)
+                    prefs.setLockWallpaper(item.uri.toString(), isVideo)
+                }
             }
         }
         // All apply paths (picker / timer / unlock / QS / Tasker) share this entry point.

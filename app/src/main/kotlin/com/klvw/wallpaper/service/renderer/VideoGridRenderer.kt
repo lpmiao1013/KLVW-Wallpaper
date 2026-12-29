@@ -106,7 +106,7 @@ class VideoGridRenderer(
     companion object {
         private const val TAG = "KLVW-VideoGrid"
         /** Delay between starting each cell's decoder to flatten CMA/LMK peaks. */
-        private const val STAGGER_MS = 280L
+        private const val STAGGER_MS = 550L
 
         private val EXTRA_ROTATE_90_CW = floatArrayOf(
             0f, -1f, 0f, 0f,
@@ -282,12 +282,13 @@ class VideoGridRenderer(
                 .build()
         }
         // One LoadControl per player (not shared) — Media3 is not multi-player safe here.
+        // Keep buffers modest for N players, but not so tiny that local clips rebuffer/stutter.
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                /* minBufferMs */ 800,
-                /* maxBufferMs */ 1_500,
-                /* bufferForPlaybackMs */ 250,
-                /* bufferForPlaybackAfterRebufferMs */ 500
+                /* minBufferMs */ 2_000,
+                /* maxBufferMs */ 4_000,
+                /* bufferForPlaybackMs */ 750,
+                /* bufferForPlaybackAfterRebufferMs */ 1_250
             )
             .build()
         val exo = ExoPlayer.Builder(context)
@@ -420,6 +421,8 @@ class VideoGridRenderer(
         surfaceHolder = null
         usingGlPath = false
         if (handler != null && thread != null && thread.isAlive) {
+            // Drop staggered startCellPlayer callbacks before teardown.
+            handler.removeCallbacksAndMessages(null)
             handler.post {
                 releaseGlAndPlayersOnThread()
                 thread.quitSafely()
@@ -445,6 +448,7 @@ class VideoGridRenderer(
             cells = emptyList()
             return
         }
+        handler.removeCallbacksAndMessages(null)
         suspendCancellableCoroutine { cont ->
             val posted = handler.post {
                 try {

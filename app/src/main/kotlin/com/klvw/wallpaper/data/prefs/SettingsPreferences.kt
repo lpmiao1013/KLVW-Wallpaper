@@ -829,6 +829,44 @@ class SettingsPreferences @Inject constructor(
         }
     }
 
+    /**
+     * Atomic video-grid apply: cell list + wallpaper URI in one DataStore edit so the
+     * wallpaper engine collect does not tear down / rebuild twice (cells then URI).
+     */
+    suspend fun setVideoGridCellsAndWallpaper(
+        target: WallpaperTarget,
+        cellUris: List<String>,
+        wallpaperUri: String
+    ) {
+        val json = encodeUriList(cellUris)
+        context.dataStore.edit {
+            fun writeCells(home: Boolean) {
+                val key = if (home) Keys.HOME_VIDEO_GRID_CELL_URIS else Keys.LOCK_VIDEO_GRID_CELL_URIS
+                if (json.isNullOrBlank()) it.remove(key) else it[key] = json
+            }
+            when (target) {
+                WallpaperTarget.HOME -> {
+                    writeCells(home = true)
+                    it[Keys.HOME_WALLPAPER_URI] = wallpaperUri
+                    it[Keys.HOME_IS_VIDEO] = true
+                }
+                WallpaperTarget.LOCK -> {
+                    writeCells(home = false)
+                    it[Keys.LOCK_WALLPAPER_URI] = wallpaperUri
+                    it[Keys.LOCK_IS_VIDEO] = true
+                }
+                WallpaperTarget.BOTH -> {
+                    writeCells(home = true)
+                    writeCells(home = false)
+                    it[Keys.HOME_WALLPAPER_URI] = wallpaperUri
+                    it[Keys.HOME_IS_VIDEO] = true
+                    it[Keys.LOCK_WALLPAPER_URI] = wallpaperUri
+                    it[Keys.LOCK_IS_VIDEO] = true
+                }
+            }
+        }
+    }
+
     private fun parseUriList(raw: String?): List<String> {
         if (raw.isNullOrBlank()) return emptyList()
         return try {

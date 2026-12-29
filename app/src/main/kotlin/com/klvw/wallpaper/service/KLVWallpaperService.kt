@@ -41,6 +41,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -251,6 +252,26 @@ class KLVWallpaperService : WallpaperService() {
                         uri, state.second, scale, rotateOv, rotateEn, rotateCw, sharpness, playOnce,
                         grid.first, grid.second, grid.third, ov
                     )
+                }.distinctUntilChanged { a, b ->
+                    // Image wallpaper must ignore video-grid pref noise (mode/size/cells),
+                    // otherwise unlock/double-tap image-grid reloads get cancelled by thrash.
+                    a.uri == b.uri &&
+                        a.isVideo == b.isVideo &&
+                        a.scale == b.scale &&
+                        a.rotateOverride == b.rotateOverride &&
+                        a.rotateEn == b.rotateEn &&
+                        a.rotateCw == b.rotateCw &&
+                        a.sharpness == b.sharpness &&
+                        a.playOnce == b.playOnce &&
+                        a.overrides == b.overrides &&
+                        (
+                            !a.isVideo ||
+                                (
+                                    a.videoGridMode == b.videoGridMode &&
+                                        a.videoGridSize == b.videoGridSize &&
+                                        a.videoGridCells == b.videoGridCells
+                                    )
+                            )
                 }.collect { q ->
                     try {
                         resizeJob?.cancel()
@@ -424,7 +445,8 @@ class KLVWallpaperService : WallpaperService() {
         }
 
         private fun advanceByDoubleTap() {
-            if (advanceJob?.isActive == true) return
+            // Cancel stale advance (e.g. slow collage) so a new double-tap is not dropped.
+            advanceJob?.cancel()
             val useVideo = isVideo
             advanceJob = scope.launch(Dispatchers.IO) {
                 try {
