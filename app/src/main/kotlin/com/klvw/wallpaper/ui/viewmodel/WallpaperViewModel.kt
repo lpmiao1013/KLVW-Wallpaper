@@ -132,16 +132,19 @@ data class WallpaperUiState(
      */
     val homeImageGridDraftManual: Boolean = false,
     val lockImageGridDraftManual: Boolean = false,
-    /** Video grid: off | auto | manual (per screen). Engine multi-cell; step1 persist only. */
+    /** Video grid: off | auto | manual (per screen). */
     val homeVideoGridMode: String = ImageGrid.MODE_OFF,
     val lockVideoGridMode: String = ImageGrid.MODE_OFF,
     val homeVideoGridSize: Int = 4,
     val lockVideoGridSize: Int = 4,
     val homeVideoGridCellUris: List<String> = emptyList(),
     val lockVideoGridCellUris: List<String> = emptyList(),
+    /** Picker-only draft for video grid manual (not persisted). */
+    val homeVideoGridDraftManual: Boolean = false,
+    val lockVideoGridDraftManual: Boolean = false,
     /**
-     * When non-null, UI should confirm: setting this single image will disable
-     * image-grid on the affected screen(s).
+     * When non-null, UI should confirm: setting this single media will disable
+     * the matching grid (image or video) on the affected screen(s).
      */
     val pendingDisableGridForSingle: WallpaperItem? = null,
 )
@@ -724,9 +727,21 @@ class WallpaperViewModel @Inject constructor(
             viewModelScope.launch {
                 // Draft manual is not confirmed yet → still auto fill.
                 val preferManual =
-                    gridModeFor(state.target, state) == ImageGrid.MODE_MANUAL &&
+                    imageGridModeFor(state.target, state) == ImageGrid.MODE_MANUAL &&
                         !isImageGridDraftManual(state.target, state)
                 applyImageGridFromPicker(
+                    preferManual = preferManual,
+                    fromRandom = false
+                )
+            }
+            return
+        }
+        if (state.mediaTab == MediaTab.VIDEO && shouldUseVideoGrid(state.target, state)) {
+            viewModelScope.launch {
+                val preferManual =
+                    videoGridModeFor(state.target, state) == ImageGrid.MODE_MANUAL &&
+                        !isVideoGridDraftManual(state.target, state)
+                applyVideoGridFromPicker(
                     preferManual = preferManual,
                     fromRandom = false
                 )
@@ -739,14 +754,17 @@ class WallpaperViewModel @Inject constructor(
 
     /**
      * Set wallpaper from an explicit item (preview / history).
-     * If image grid is on for the target screen(s), asks UI to confirm disabling grid first.
+     * If matching media grid is on, asks UI to confirm disabling that grid first.
      */
     fun setWallpaperItem(item: WallpaperItem) {
         val state = _state.value
-        if (item.type == FolderType.IMAGE &&
-            shouldUseImageGrid(state.target, state) &&
-            item.gridCellUris.isEmpty()
-        ) {
+        val needsDisable =
+            item.gridCellUris.isEmpty() && when (item.type) {
+                FolderType.IMAGE -> shouldUseImageGrid(state.target, state)
+                FolderType.VIDEO -> shouldUseVideoGrid(state.target, state)
+                else -> false
+            }
+        if (needsDisable) {
             _state.update { it.copy(pendingDisableGridForSingle = item) }
             return
         }
@@ -757,7 +775,7 @@ class WallpaperViewModel @Inject constructor(
         _state.update { it.copy(pendingDisableGridForSingle = null) }
     }
 
-    /** Confirm: turn off image grid on affected screens, then set the pending single image. */
+    /** Confirm: turn off matching media grid on affected screens, then set the pending single. */
     fun confirmDisableGridAndSetSingle() {
         val item = _state.value.pendingDisableGridForSingle ?: return
         viewModelScope.launch {
@@ -768,8 +786,17 @@ class WallpaperViewModel @Inject constructor(
                 else -> listOf(WallpaperTarget.HOME)
             }
             for (screen in screens) {
-                if (ImageGrid.isEnabled(prefs.imageGridMode(screen).first())) {
-                    prefs.setImageGridMode(screen, ImageGrid.MODE_OFF)
+                when (item.type) {
+                    FolderType.VIDEO -> {
+                        if (ImageGrid.isEnabled(prefs.videoGridMode(screen).first())) {
+                            prefs.setVideoGridMode(screen, ImageGrid.MODE_OFF)
+                        }
+                    }
+                    else -> {
+                        if (ImageGrid.isEnabled(prefs.imageGridMode(screen).first())) {
+                            prefs.setImageGridMode(screen, ImageGrid.MODE_OFF)
+                        }
+                    }
                 }
             }
             _state.update { it.copy(pendingDisableGridForSingle = null) }
@@ -777,12 +804,13 @@ class WallpaperViewModel @Inject constructor(
         }
     }
 
-    /** Re-apply a history image-grid group (refills missing cells randomly). */
+    /** Re-apply a history media-grid group (refills missing cells randomly). */
     fun applyHistoryGridEntry(entry: WallpaperHistoryEntry) {
         if (!entry.isGrid) {
             entry.toWallpaperItem()?.let { setWallpaperItem(it) }
             return
         }
+        val isVideo = entry.type == "video"
         viewModelScope.launch {
             _state.update { it.copy(isLoading = true, errorMessage = null) }
             try {
@@ -790,26 +818,53 @@ class WallpaperViewModel @Inject constructor(
                     "lock" -> WallpaperTarget.LOCK
                     else -> WallpaperTarget.HOME
                 }
-                // Ensure grid is on (auto) for this screen so subsequent advances work.
-                if (!ImageGrid.isEnabled(prefs.imageGridMode(target).first())) {
-                    prefs.setImageGridMode(target, ImageGrid.MODE_AUTO)
+                val gridSize = entry.gridSize.takeIf { it > 0 } ?: entry.cellUris.size
+                val ok = if (isVideo) {
+                    if (!ImageGrid.isEnabled(prefs.videoGridMode(target).first())) {
+                        prefs.setVideoGridMode(target, ImageGrid.MODE_AUTO)
+                    }
+                    if (entry.gridSize > 0) {
+                        prefs.setVideoGridSize(target, entry.gridSize)
+                    }
+                    videoGridApplier.applyHistoryGroup(
+                        target = target,
+                        folderUri = entry.folderUri,
+                        cellUris = entry.cellUris,
+                        gridSize = gridSize
+                    )
+                } else {
+                    if (!ImageGrid.isEnabled(prefs.imageGridMode(target).first())) {
+                        prefs.setImageGridMode(target, ImageGrid.MODE_AUTO)
+                    }
+                    if (entry.gridSize > 0) {
+                        prefs.setImageGridSize(target, entry.gridSize)
+                    }
+                    imageGridApplier.applyHistoryGroup(
+                        target = target,
+                        folderUri = entry.folderUri,
+                        cellUris = entry.cellUris,
+                        gridSize = gridSize
+                    )
                 }
-                if (entry.gridSize > 0) {
-                    prefs.setImageGridSize(target, entry.gridSize)
-                }
-                val ok = imageGridApplier.applyHistoryGroup(
-                    target = target,
-                    folderUri = entry.folderUri,
-                    cellUris = entry.cellUris,
-                    gridSize = entry.gridSize.takeIf { it > 0 } ?: entry.cellUris.size
-                )
                 if (!ok) {
                     _state.update {
-                        it.copy(isLoading = false, errorMessage = "应用宫格组失败：文件夹无可用图片")
+                        it.copy(
+                            isLoading = false,
+                            errorMessage = if (isVideo) {
+                                "应用视频宫格组失败：文件夹无可用视频"
+                            } else {
+                                "应用宫格组失败：文件夹无可用图片"
+                            }
+                        )
                     }
                     return@launch
                 }
-                finishApplyUi(target, fromRandom = false, grid = true)
+                finishApplyUi(
+                    target,
+                    fromRandom = false,
+                    grid = !isVideo,
+                    videoGrid = isVideo
+                )
             } catch (e: Exception) {
                 _state.update {
                     it.copy(isLoading = false, errorMessage = e.message ?: "应用宫格组失败")
@@ -846,6 +901,12 @@ class WallpaperViewModel @Inject constructor(
         if (tab == MediaTab.IMAGE && shouldUseImageGrid(state.target, state)) {
             viewModelScope.launch {
                 applyImageGridFromPicker(preferManual = false, fromRandom = true)
+            }
+            return
+        }
+        if (tab == MediaTab.VIDEO && shouldUseVideoGrid(state.target, state)) {
+            viewModelScope.launch {
+                applyVideoGridFromPicker(preferManual = false, fromRandom = true)
             }
             return
         }
@@ -891,7 +952,7 @@ class WallpaperViewModel @Inject constructor(
     /** True while picking cells (draft or confirmed manual). */
     private fun isImageGridManualSelecting(target: WallpaperTarget, state: WallpaperUiState): Boolean =
         isImageGridDraftManual(target, state) ||
-            gridModeFor(target, state) == ImageGrid.MODE_MANUAL
+            imageGridModeFor(target, state) == ImageGrid.MODE_MANUAL
 
     private fun isImageGridDraftManual(target: WallpaperTarget, state: WallpaperUiState): Boolean =
         when (target) {
@@ -912,15 +973,38 @@ class WallpaperViewModel @Inject constructor(
         }
     }
 
-    /** Toggle a URI in the manual grid selection for the current target. */
+    private fun isVideoGridManualSelecting(target: WallpaperTarget, state: WallpaperUiState): Boolean =
+        isVideoGridDraftManual(target, state) ||
+            videoGridModeFor(target, state) == ImageGrid.MODE_MANUAL
+
+    private fun isVideoGridDraftManual(target: WallpaperTarget, state: WallpaperUiState): Boolean =
+        when (target) {
+            WallpaperTarget.LOCK -> state.lockVideoGridDraftManual
+            else -> state.homeVideoGridDraftManual
+        }
+
+    private fun setVideoDraftManual(target: WallpaperTarget, draft: Boolean) {
+        _state.update {
+            when (target) {
+                WallpaperTarget.LOCK -> it.copy(lockVideoGridDraftManual = draft)
+                WallpaperTarget.HOME -> it.copy(homeVideoGridDraftManual = draft)
+                WallpaperTarget.BOTH -> it.copy(
+                    homeVideoGridDraftManual = draft,
+                    lockVideoGridDraftManual = draft
+                )
+            }
+        }
+    }
+
+    /** Toggle a URI in the manual image-grid selection for the current target. */
     fun toggleImageGridCell(uri: String) {
         val state = _state.value
         val target = state.target
         if (target == WallpaperTarget.BOTH) return
         if (!isImageGridManualSelecting(target, state)) return
-        val size = gridSizeFor(target, state)
+        val size = imageGridSizeFor(target, state)
         val need = ImageGrid.cellCount(size)
-        val current = gridCellsFor(target, state).toMutableList()
+        val current = imageGridCellsFor(target, state).toMutableList()
         if (uri in current) {
             current.remove(uri)
         } else if (current.size < need) {
@@ -931,6 +1015,26 @@ class WallpaperViewModel @Inject constructor(
             current += uri
         }
         viewModelScope.launch { prefs.setImageGridCellUris(target, current) }
+    }
+
+    /** Toggle a URI in the manual video-grid selection for the current target. */
+    fun toggleVideoGridCell(uri: String) {
+        val state = _state.value
+        val target = state.target
+        if (target == WallpaperTarget.BOTH) return
+        if (!isVideoGridManualSelecting(target, state)) return
+        val size = videoGridSizeFor(target, state)
+        val need = ImageGrid.cellCount(size)
+        val current = videoGridCellsFor(target, state).toMutableList()
+        if (uri in current) {
+            current.remove(uri)
+        } else if (current.size < need) {
+            current += uri
+        } else {
+            current.removeAt(0)
+            current += uri
+        }
+        viewModelScope.launch { prefs.setVideoGridCellUris(target, current) }
     }
 
     /** Basics settings / picker auto: persist mode then apply (off→single; on→compose). */
@@ -990,6 +1094,7 @@ class WallpaperViewModel @Inject constructor(
     fun setVideoGridMode(target: WallpaperTarget, mode: String) {
         viewModelScope.launch {
             val normalized = ImageGrid.normalizeMode(mode)
+            setVideoDraftManual(target, false)
             prefs.setVideoGridMode(target, normalized)
             when (normalized) {
                 ImageGrid.MODE_OFF -> {
@@ -1056,7 +1161,6 @@ class WallpaperViewModel @Inject constructor(
         viewModelScope.launch {
             setDraftManual(target, false)
             prefs.setImageGridMode(target, ImageGrid.MODE_MANUAL)
-            // Align picker target with the screen being confirmed.
             if (_state.value.target != target) {
                 _state.update { it.copy(target = target) }
             }
@@ -1064,6 +1168,28 @@ class WallpaperViewModel @Inject constructor(
                 preferManual = true,
                 fromRandom = false
             )
+        }
+    }
+
+    fun beginVideoGridManualDraft(target: WallpaperTarget) {
+        if (target == WallpaperTarget.BOTH) return
+        setVideoDraftManual(target, true)
+    }
+
+    fun setVideoGridFillAuto(target: WallpaperTarget) {
+        if (target == WallpaperTarget.BOTH) return
+        setVideoGridMode(target, ImageGrid.MODE_AUTO)
+    }
+
+    fun confirmVideoGridManual(target: WallpaperTarget) {
+        if (target == WallpaperTarget.BOTH) return
+        viewModelScope.launch {
+            setVideoDraftManual(target, false)
+            prefs.setVideoGridMode(target, ImageGrid.MODE_MANUAL)
+            if (_state.value.target != target) {
+                _state.update { it.copy(target = target) }
+            }
+            applyVideoGridFromPicker(preferManual = true, fromRandom = false)
         }
     }
 
@@ -1076,22 +1202,49 @@ class WallpaperViewModel @Inject constructor(
                     ImageGrid.isEnabled(state.lockImageGridMode)
         }
 
-    private fun gridModeFor(target: WallpaperTarget, state: WallpaperUiState): String =
+    private fun shouldUseVideoGrid(target: WallpaperTarget, state: WallpaperUiState): Boolean =
+        when (target) {
+            WallpaperTarget.HOME -> ImageGrid.isEnabled(state.homeVideoGridMode)
+            WallpaperTarget.LOCK -> ImageGrid.isEnabled(state.lockVideoGridMode)
+            WallpaperTarget.BOTH ->
+                ImageGrid.isEnabled(state.homeVideoGridMode) ||
+                    ImageGrid.isEnabled(state.lockVideoGridMode)
+        }
+
+    private fun imageGridModeFor(target: WallpaperTarget, state: WallpaperUiState): String =
         when (target) {
             WallpaperTarget.LOCK -> state.lockImageGridMode
             else -> state.homeImageGridMode
         }
 
-    private fun gridSizeFor(target: WallpaperTarget, state: WallpaperUiState): Int =
+    private fun imageGridSizeFor(target: WallpaperTarget, state: WallpaperUiState): Int =
         when (target) {
             WallpaperTarget.LOCK -> state.lockImageGridSize
             else -> state.homeImageGridSize
         }
 
-    private fun gridCellsFor(target: WallpaperTarget, state: WallpaperUiState): List<String> =
+    private fun imageGridCellsFor(target: WallpaperTarget, state: WallpaperUiState): List<String> =
         when (target) {
             WallpaperTarget.LOCK -> state.lockImageGridCellUris
             else -> state.homeImageGridCellUris
+        }
+
+    private fun videoGridModeFor(target: WallpaperTarget, state: WallpaperUiState): String =
+        when (target) {
+            WallpaperTarget.LOCK -> state.lockVideoGridMode
+            else -> state.homeVideoGridMode
+        }
+
+    private fun videoGridSizeFor(target: WallpaperTarget, state: WallpaperUiState): Int =
+        when (target) {
+            WallpaperTarget.LOCK -> state.lockVideoGridSize
+            else -> state.homeVideoGridSize
+        }
+
+    private fun videoGridCellsFor(target: WallpaperTarget, state: WallpaperUiState): List<String> =
+        when (target) {
+            WallpaperTarget.LOCK -> state.lockVideoGridCellUris
+            else -> state.homeVideoGridCellUris
         }
 
     private suspend fun applyImageGridFromPicker(preferManual: Boolean, fromRandom: Boolean) {
@@ -1144,6 +1297,58 @@ class WallpaperViewModel @Inject constructor(
         } catch (e: Exception) {
             _state.update {
                 it.copy(isLoading = false, errorMessage = e.message ?: "宫格应用失败")
+            }
+        }
+    }
+
+    private suspend fun applyVideoGridFromPicker(preferManual: Boolean, fromRandom: Boolean) {
+        _state.update { it.copy(isLoading = true, errorMessage = null) }
+        try {
+            val target = _state.value.target
+            if (isPresetDrivingUi()) {
+                _state.update {
+                    it.copy(isLoading = false, errorMessage = "预设方案已启用，请先关闭预设再手动指定")
+                }
+                return
+            }
+            val folderHint = if (scheduleManager.isEnabled()) {
+                null
+            } else {
+                _state.value.selectedFolderUri
+            }
+            val manual = if (preferManual) {
+                when (target) {
+                    WallpaperTarget.LOCK -> _state.value.lockVideoGridCellUris
+                    WallpaperTarget.HOME -> _state.value.homeVideoGridCellUris
+                    WallpaperTarget.BOTH -> _state.value.homeVideoGridCellUris
+                }
+            } else null
+            val ok = videoGridApplier.tryApplyFromPicker(
+                target = target,
+                preferManual = preferManual,
+                manualUris = manual,
+                folderUriHint = folderHint
+            )
+            if (!ok) {
+                _state.update {
+                    it.copy(isLoading = false, errorMessage = "视频宫格应用失败：请确认文件夹有视频")
+                }
+                return
+            }
+            if (!isPresetDrivingUi() && !scheduleManager.isEnabled() && !folderHint.isNullOrBlank()) {
+                val screens = when (target) {
+                    WallpaperTarget.BOTH -> listOf(WallpaperTarget.HOME, WallpaperTarget.LOCK)
+                    WallpaperTarget.LOCK -> listOf(WallpaperTarget.LOCK)
+                    else -> listOf(WallpaperTarget.HOME)
+                }
+                for (screen in screens) {
+                    prefs.setActiveFolder(screen, FolderType.VIDEO, folderHint)
+                }
+            }
+            finishApplyUi(target, fromRandom, grid = false, videoGrid = true)
+        } catch (e: Exception) {
+            _state.update {
+                it.copy(isLoading = false, errorMessage = e.message ?: "视频宫格应用失败")
             }
         }
     }

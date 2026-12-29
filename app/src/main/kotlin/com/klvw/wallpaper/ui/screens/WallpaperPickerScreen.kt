@@ -123,33 +123,59 @@ fun WallpaperPickerScreen(viewModel: WallpaperViewModel) {
     val folders = if (state.mediaTab == MediaTab.VIDEO) state.videoFolders else state.imageFolders
     var folderMenuExpanded by remember { mutableStateOf(false) }
     var previewItem by remember { mutableStateOf<WallpaperItem?>(null) }
-    val gridModeForTarget = when (state.target) {
+    val imageGridModeForTarget = when (state.target) {
         WallpaperTarget.LOCK -> state.lockImageGridMode
         else -> state.homeImageGridMode
     }
-    val gridSizeForTarget = when (state.target) {
+    val imageGridSizeForTarget = when (state.target) {
         WallpaperTarget.LOCK -> state.lockImageGridSize
         else -> state.homeImageGridSize
     }
-    val gridCellsForTarget = when (state.target) {
+    val imageGridCellsForTarget = when (state.target) {
         WallpaperTarget.LOCK -> state.lockImageGridCellUris
         else -> state.homeImageGridCellUris
     }
-    val imageGridActive = state.mediaTab == MediaTab.IMAGE && ImageGrid.isEnabled(gridModeForTarget)
-    val gridDraftManual = when (state.target) {
+    val videoGridModeForTarget = when (state.target) {
+        WallpaperTarget.LOCK -> state.lockVideoGridMode
+        else -> state.homeVideoGridMode
+    }
+    val videoGridSizeForTarget = when (state.target) {
+        WallpaperTarget.LOCK -> state.lockVideoGridSize
+        else -> state.homeVideoGridSize
+    }
+    val videoGridCellsForTarget = when (state.target) {
+        WallpaperTarget.LOCK -> state.lockVideoGridCellUris
+        else -> state.homeVideoGridCellUris
+    }
+    val imageGridActive = state.mediaTab == MediaTab.IMAGE && ImageGrid.isEnabled(imageGridModeForTarget)
+    val videoGridActive = state.mediaTab == MediaTab.VIDEO && ImageGrid.isEnabled(videoGridModeForTarget)
+    val mediaGridActive = imageGridActive || videoGridActive
+    val imageGridDraftManual = when (state.target) {
         WallpaperTarget.LOCK -> state.lockImageGridDraftManual
         else -> state.homeImageGridDraftManual
     }
+    val videoGridDraftManual = when (state.target) {
+        WallpaperTarget.LOCK -> state.lockVideoGridDraftManual
+        else -> state.homeVideoGridDraftManual
+    }
     // Draft or confirmed manual — allow multi-select; rotation still follows prefs until confirm.
     val imageGridManual = imageGridActive &&
-        (gridDraftManual || gridModeForTarget == ImageGrid.MODE_MANUAL)
-    val onItemClick = remember(viewModel, imageGridManual) {
+        (imageGridDraftManual || imageGridModeForTarget == ImageGrid.MODE_MANUAL)
+    val videoGridManual = videoGridActive &&
+        (videoGridDraftManual || videoGridModeForTarget == ImageGrid.MODE_MANUAL)
+    val mediaGridManual = imageGridManual || videoGridManual
+    val onItemClick = remember(viewModel, imageGridManual, videoGridManual) {
         { item: WallpaperItem ->
-            if (imageGridManual) {
-                viewModel.toggleImageGridCell(item.uri.toString())
-                viewModel.selectItem(item)
-            } else {
-                viewModel.selectItem(item)
+            when {
+                imageGridManual -> {
+                    viewModel.toggleImageGridCell(item.uri.toString())
+                    viewModel.selectItem(item)
+                }
+                videoGridManual -> {
+                    viewModel.toggleVideoGridCell(item.uri.toString())
+                    viewModel.selectItem(item)
+                }
+                else -> viewModel.selectItem(item)
             }
         }
     }
@@ -367,8 +393,13 @@ fun WallpaperPickerScreen(viewModel: WallpaperViewModel) {
                 ) {
                     items(state.previewItems, key = { it.uri.toString() }) { item ->
                         val itemUri = item.uri.toString()
-                        val selected = if (imageGridManual) {
-                            itemUri in gridCellsForTarget
+                        val selectedCells = when {
+                            imageGridManual -> imageGridCellsForTarget
+                            videoGridManual -> videoGridCellsForTarget
+                            else -> emptyList()
+                        }
+                        val selected = if (mediaGridManual) {
+                            itemUri in selectedCells
                         } else {
                             item.uri == state.selectedItem?.uri
                         }
@@ -376,7 +407,7 @@ fun WallpaperPickerScreen(viewModel: WallpaperViewModel) {
                             item = item,
                             isSelected = selected,
                             isApplied = appliedUri != null && itemUri == appliedUri,
-                            onClick = remember(item.uri, imageGridManual) { { onItemClick(item) } },
+                            onClick = remember(item.uri, mediaGridManual) { { onItemClick(item) } },
                             onLongClick = remember(item.uri) { { previewItem = item } },
                             onDelete = if (state.mediaTab == MediaTab.STATIC) {
                                 remember(item.uri) { { onDeleteItem(item) } }
@@ -435,7 +466,7 @@ fun WallpaperPickerScreen(viewModel: WallpaperViewModel) {
                     onClick = { viewModel.setWallpaper() },
                     modifier = Modifier.weight(1f),
                     enabled = !state.isLoading && (
-                        imageGridActive || state.selectedItem != null
+                        mediaGridActive || state.selectedItem != null
                     ),
                     shape = RoundedCornerShape(12.dp)
                 ) {
@@ -443,7 +474,7 @@ fun WallpaperPickerScreen(viewModel: WallpaperViewModel) {
                         CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                     } else {
                         Text(
-                            if (imageGridActive) "应用宫格" else "设为壁纸",
+                            if (mediaGridActive) "应用宫格" else "设为壁纸",
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -466,15 +497,22 @@ fun WallpaperPickerScreen(viewModel: WallpaperViewModel) {
                     }
                 }
             }
-            // Compact grid fill mode — one row under refresh, only when image grid is on.
-            if (imageGridActive) {
+            // Compact grid fill mode — image or video tab when that media's grid is on.
+            if (mediaGridActive) {
                 val gridTarget = if (state.target == WallpaperTarget.LOCK) {
                     WallpaperTarget.LOCK
                 } else {
                     WallpaperTarget.HOME
                 }
-                val need = ImageGrid.cellCount(gridSizeForTarget)
-                val manualSelected = imageGridManual
+                val need = ImageGrid.cellCount(
+                    if (videoGridActive) videoGridSizeForTarget else imageGridSizeForTarget
+                )
+                val manualSelected = if (videoGridActive) videoGridManual else imageGridManual
+                val cellsCount = if (videoGridActive) {
+                    videoGridCellsForTarget.size
+                } else {
+                    imageGridCellsForTarget.size
+                }
                 val autoSelected = !manualSelected
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -489,25 +527,34 @@ fun WallpaperPickerScreen(viewModel: WallpaperViewModel) {
                     )
                     FilterChip(
                         selected = autoSelected,
-                        onClick = { viewModel.setImageGridFillAuto(gridTarget) },
+                        onClick = {
+                            if (videoGridActive) viewModel.setVideoGridFillAuto(gridTarget)
+                            else viewModel.setImageGridFillAuto(gridTarget)
+                        },
                         enabled = tabsEnabled && state.target != WallpaperTarget.BOTH,
                         label = { Text("自动随机") }
                     )
                     FilterChip(
                         selected = manualSelected,
-                        onClick = { viewModel.beginImageGridManualDraft(gridTarget) },
+                        onClick = {
+                            if (videoGridActive) viewModel.beginVideoGridManualDraft(gridTarget)
+                            else viewModel.beginImageGridManualDraft(gridTarget)
+                        },
                         enabled = tabsEnabled && state.target != WallpaperTarget.BOTH,
                         label = { Text("手动选择") }
                     )
                     if (manualSelected) {
                         Text(
-                            "${gridCellsForTarget.size}/$need",
+                            "$cellsCount/$need",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1
                         )
                         Button(
-                            onClick = { viewModel.confirmImageGridManual(gridTarget) },
+                            onClick = {
+                                if (videoGridActive) viewModel.confirmVideoGridManual(gridTarget)
+                                else viewModel.confirmImageGridManual(gridTarget)
+                            },
                             enabled = tabsEnabled && !state.isLoading,
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                         ) {
@@ -568,8 +615,9 @@ fun WallpaperPickerScreen(viewModel: WallpaperViewModel) {
         )
     }
 
-    if (state.pendingDisableGridForSingle != null) {
+    state.pendingDisableGridForSingle?.let { pending ->
         DisableGridForSingleConfirmDialog(
+            pendingItem = pending,
             onConfirm = { viewModel.confirmDisableGridAndSetSingle() },
             onDismiss = { viewModel.cancelDisableGridForSingle() }
         )
@@ -578,14 +626,24 @@ fun WallpaperPickerScreen(viewModel: WallpaperViewModel) {
 
 @Composable
 internal fun DisableGridForSingleConfirmDialog(
+    pendingItem: WallpaperItem? = null,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val isVideo = pendingItem?.type == FolderType.VIDEO
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("关闭宫格并设为单张？") },
+        title = {
+            Text(if (isVideo) "关闭视频宫格并设为单视频？" else "关闭宫格并设为单张？")
+        },
         text = {
-            Text("当前目标屏已开启图片宫格。设为单张壁纸将关闭对应屏的宫格功能，并按普通单图流程应用。")
+            Text(
+                if (isVideo) {
+                    "当前目标屏已开启视频宫格。设为单视频将关闭对应屏的视频宫格，并按普通单视频流程应用。"
+                } else {
+                    "当前目标屏已开启图片宫格。设为单张壁纸将关闭对应屏的宫格功能，并按普通单图流程应用。"
+                }
+            )
         },
         confirmButton = {
             TextButton(onClick = onConfirm) { Text("确认") }

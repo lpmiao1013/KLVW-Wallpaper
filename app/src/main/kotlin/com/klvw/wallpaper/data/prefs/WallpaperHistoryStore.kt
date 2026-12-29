@@ -62,10 +62,15 @@ data class WallpaperHistoryEntry(
 
     fun cellAsWallpaperItem(index: Int): WallpaperItem? {
         val uri = cellUris.getOrNull(index)?.takeIf { it.isNotBlank() } ?: return null
+        val folderType = when (type) {
+            "video" -> FolderType.VIDEO
+            "static" -> FolderType.STATIC
+            else -> FolderType.IMAGE
+        }
         return try {
             WallpaperItem(
                 uri = android.net.Uri.parse(uri),
-                type = FolderType.IMAGE,
+                type = folderType,
                 displayName = ImageGrid.decodeFileLabel(uri, fallback = "格${index + 1}"),
                 folderUri = folderUri
             )
