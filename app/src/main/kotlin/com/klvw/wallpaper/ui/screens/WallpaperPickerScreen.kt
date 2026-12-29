@@ -163,7 +163,7 @@ fun WallpaperPickerScreen(viewModel: WallpaperViewModel) {
             state.activeLockVideoFolderUri
         ).any { !it.isNullOrBlank() }
         val schemeLabel = when {
-            state.presetEnabled -> "当前：预设（独立仓）"
+            state.presetEnabled -> "当前：预设${state.presetActiveSlot}（独立仓）"
             state.scheduleEnabled -> "当前：时段（独立仓）"
             hasTabbar -> "当前：壁纸页指定（本屏独立仓）"
             else -> "当前：默认文件夹"

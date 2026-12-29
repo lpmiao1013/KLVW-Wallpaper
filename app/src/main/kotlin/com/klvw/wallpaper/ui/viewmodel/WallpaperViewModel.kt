@@ -24,11 +24,14 @@ import com.klvw.wallpaper.data.repository.SourceDeleteResult
 import com.klvw.wallpaper.data.repository.StaticImageRepository
 import com.klvw.wallpaper.data.repository.WallpaperRepository
 import com.klvw.wallpaper.preset.PresetManager
+import com.klvw.wallpaper.preset.PresetSlotConfig
 import com.klvw.wallpaper.schedule.ScheduleManager
 import com.klvw.wallpaper.scheme.WallpaperScheme
 import com.klvw.wallpaper.scheme.WallpaperSchemeResolver
 import com.klvw.wallpaper.service.renderer.VideoPlaybackPositions
 import com.klvw.wallpaper.tile.FolderHideTileService
+import com.klvw.wallpaper.tile.Preset2TileService
+import com.klvw.wallpaper.tile.Preset3TileService
 import com.klvw.wallpaper.tile.PresetTileService
 import com.klvw.wallpaper.tile.ScheduleTileService
 import com.klvw.wallpaper.tile.requestTileListening
@@ -96,6 +99,9 @@ data class WallpaperUiState(
     val homeIsVideo: Boolean = false,
     val lockIsVideo: Boolean = false,
     val presetEnabled: Boolean = false,
+    /** Active slot 1..3 while [presetEnabled]; otherwise last selected / default 1. */
+    val presetActiveSlot: Int = 1,
+    val presetSlots: Map<Int, PresetSlotConfig> = PresetSlotConfig.emptyMap(),
     val presetHomeUri: String? = null,
     val presetHomeIsVideo: Boolean = false,
     val presetHomeSource: String = "file",
@@ -351,35 +357,29 @@ class WallpaperViewModel @Inject constructor(
 
         viewModelScope.launch {
             combine(
-                prefs.presetHomeUri,
-                prefs.presetHomeIsVideo,
-                prefs.presetHomeSource
-            ) { uri, isVideo, source -> Triple(uri, isVideo, source) }
-                .collect { (uri, isVideo, source) ->
-                    _state.update {
-                        it.copy(
-                            presetHomeUri = uri,
-                            presetHomeIsVideo = isVideo,
-                            presetHomeSource = source
-                        )
-                    }
+                prefs.presetEnabled,
+                prefs.presetActiveSlot,
+                prefs.presetSlots
+            ) { enabled, active, slots ->
+                Triple(enabled, active, slots)
+            }.collect { (enabled, active, slots) ->
+                val slotId = if (enabled) active else active
+                val cfg = slots[slotId] ?: PresetSlotConfig()
+                _state.update {
+                    it.copy(
+                        presetEnabled = enabled,
+                        presetActiveSlot = active,
+                        presetSlots = slots,
+                        presetHomeUri = cfg.homeUri,
+                        presetHomeIsVideo = cfg.homeIsVideo,
+                        presetHomeSource = cfg.homeSource,
+                        presetLockUri = cfg.lockUri,
+                        presetLockIsVideo = cfg.lockIsVideo,
+                        presetLockSource = cfg.lockSource
+                    )
                 }
-        }
-        viewModelScope.launch {
-            combine(
-                prefs.presetLockUri,
-                prefs.presetLockIsVideo,
-                prefs.presetLockSource
-            ) { uri, isVideo, source -> Triple(uri, isVideo, source) }
-                .collect { (uri, isVideo, source) ->
-                    _state.update {
-                        it.copy(
-                            presetLockUri = uri,
-                            presetLockIsVideo = isVideo,
-                            presetLockSource = source
-                        )
-                    }
-                }
+                if (enabled) syncFolderToPreset()
+            }
         }
 
         viewModelScope.launch {
@@ -425,25 +425,14 @@ class WallpaperViewModel @Inject constructor(
 
     private suspend fun syncFolderToPreset() {
         if (!_state.value.presetEnabled) return
+        val cfg = _state.value.presetSlots[_state.value.presetActiveSlot] ?: return
         val screen = when (_state.value.target) {
             WallpaperTarget.LOCK -> WallpaperTarget.LOCK
             else -> WallpaperTarget.HOME
         }
-        val isVideo = if (screen == WallpaperTarget.LOCK) {
-            _state.value.presetLockIsVideo
-        } else {
-            _state.value.presetHomeIsVideo
-        }
-        val source = if (screen == WallpaperTarget.LOCK) {
-            _state.value.presetLockSource
-        } else {
-            _state.value.presetHomeSource
-        }
-        val uri = if (screen == WallpaperTarget.LOCK) {
-            _state.value.presetLockUri
-        } else {
-            _state.value.presetHomeUri
-        }
+        val isVideo = if (screen == WallpaperTarget.LOCK) cfg.lockIsVideo else cfg.homeIsVideo
+        val source = if (screen == WallpaperTarget.LOCK) cfg.lockSource else cfg.homeSource
+        val uri = if (screen == WallpaperTarget.LOCK) cfg.lockUri else cfg.homeUri
         if (source != "folder" || uri.isNullOrBlank()) return
         val tab = if (isVideo) MediaTab.VIDEO else MediaTab.IMAGE
         _state.update {
@@ -457,6 +446,16 @@ class WallpaperViewModel @Inject constructor(
         }
         loadPreviewItems(clearFirst = false)
     }
+
+    private fun refreshPresetTiles() {
+        requestTileListening(context, PresetTileService::class.java)
+        requestTileListening(context, Preset2TileService::class.java)
+        requestTileListening(context, Preset3TileService::class.java)
+        requestTileListening(context, ScheduleTileService::class.java)
+    }
+
+    fun presetSlotConfig(slot: Int): PresetSlotConfig =
+        _state.value.presetSlots[PresetSlotConfig.normalizeSlot(slot)] ?: PresetSlotConfig()
 
     private fun screenTarget(): WallpaperTarget =
         if (_state.value.target == WallpaperTarget.LOCK) WallpaperTarget.LOCK else WallpaperTarget.HOME
@@ -1088,43 +1087,42 @@ class WallpaperViewModel @Inject constructor(
         }
     }
 
-    // ── Scene preset ────────────────────────────────────────────────
+    // ── Scene preset (up to 3 mutually exclusive slots) ─────────────
 
-    fun setPresetHome(uri: String?, isVideo: Boolean, source: String? = null) {
-        viewModelScope.launch { prefs.setPresetHome(uri, isVideo, source) }
+    fun setPresetHome(slot: Int, uri: String?, isVideo: Boolean, source: String? = null) {
+        viewModelScope.launch { prefs.setPresetHome(slot, uri, isVideo, source) }
     }
 
-    fun setPresetLock(uri: String?, isVideo: Boolean, source: String? = null) {
-        viewModelScope.launch { prefs.setPresetLock(uri, isVideo, source) }
+    fun setPresetLock(slot: Int, uri: String?, isVideo: Boolean, source: String? = null) {
+        viewModelScope.launch { prefs.setPresetLock(slot, uri, isVideo, source) }
     }
 
-    fun setPresetHomeMedia(isVideo: Boolean) {
+    fun setPresetHomeMedia(slot: Int, isVideo: Boolean) {
         viewModelScope.launch {
-            val src = prefs.presetHomeSource.first()
-            prefs.setPresetHome(null, isVideo, src)
+            val cfg = prefs.getPresetSlot(slot)
+            prefs.setPresetHome(slot, null, isVideo, cfg.homeSource)
         }
     }
 
-    fun setPresetLockMedia(isVideo: Boolean) {
+    fun setPresetLockMedia(slot: Int, isVideo: Boolean) {
         viewModelScope.launch {
-            val src = prefs.presetLockSource.first()
-            prefs.setPresetLock(null, isVideo, src)
+            val cfg = prefs.getPresetSlot(slot)
+            prefs.setPresetLock(slot, null, isVideo, cfg.lockSource)
         }
     }
 
-    fun setPresetHomeSource(source: String) {
-        viewModelScope.launch { prefs.setPresetHomeSource(source) }
+    fun setPresetHomeSource(slot: Int, source: String) {
+        viewModelScope.launch { prefs.setPresetHomeSource(slot, source) }
     }
 
-    fun setPresetLockSource(source: String) {
-        viewModelScope.launch { prefs.setPresetLockSource(source) }
+    fun setPresetLockSource(slot: Int, source: String) {
+        viewModelScope.launch { prefs.setPresetLockSource(slot, source) }
     }
 
-    fun enablePreset(onResult: (String?) -> Unit = {}) {
+    fun enablePreset(slot: Int, onResult: (String?) -> Unit = {}) {
         viewModelScope.launch {
-            val err = presetManager.enable()
-            requestTileListening(context, PresetTileService::class.java)
-            requestTileListening(context, ScheduleTileService::class.java)
+            val err = presetManager.enable(slot)
+            refreshPresetTiles()
             onResult(err)
         }
     }
@@ -1132,8 +1130,7 @@ class WallpaperViewModel @Inject constructor(
     fun disablePreset(onResult: (String?) -> Unit = {}) {
         viewModelScope.launch {
             val err = presetManager.disable()
-            requestTileListening(context, PresetTileService::class.java)
-            requestTileListening(context, ScheduleTileService::class.java)
+            refreshPresetTiles()
             onResult(err)
         }
     }

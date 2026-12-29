@@ -55,12 +55,24 @@ import com.klvw.wallpaper.data.model.VideoSharpnessMode
 import com.klvw.wallpaper.ui.theme.SurfaceGlass
 import com.klvw.wallpaper.ui.viewmodel.WallpaperViewModel
 
-private enum class SettingsSubPage { None, Appearance, Advanced, Other, History }
+private enum class SettingsSubPage {
+    None,
+    Basics,
+    DisplayControl,
+    Timer,
+    Preset,
+    Schedule,
+    FolderHide,
+    Appearance,
+    Advanced,
+    Other,
+    History,
+    About
+}
 
 @Composable
 fun SettingsScreen(viewModel: WallpaperViewModel, popupViewModel: KLVWPopupViewModel) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    val context = LocalContext.current
     var showSharpnessLogs by remember { mutableStateOf(false) }
     var subPage by remember { mutableStateOf(SettingsSubPage.None) }
 
@@ -74,6 +86,49 @@ fun SettingsScreen(viewModel: WallpaperViewModel, popupViewModel: KLVWPopupViewM
     }
 
     when (subPage) {
+        SettingsSubPage.Basics -> {
+            BasicsSettingsScreen(
+                viewModel = viewModel,
+                onOpenSharpnessLogs = { showSharpnessLogs = true },
+                onBack = { subPage = SettingsSubPage.None }
+            )
+            return
+        }
+        SettingsSubPage.DisplayControl -> {
+            DisplayControlSettingsScreen(
+                popupViewModel = popupViewModel,
+                onBack = { subPage = SettingsSubPage.None }
+            )
+            return
+        }
+        SettingsSubPage.Timer -> {
+            TimerSettingsScreen(
+                popupViewModel = popupViewModel,
+                onBack = { subPage = SettingsSubPage.None }
+            )
+            return
+        }
+        SettingsSubPage.Preset -> {
+            PresetSettingsScreen(
+                viewModel = viewModel,
+                onBack = { subPage = SettingsSubPage.None }
+            )
+            return
+        }
+        SettingsSubPage.Schedule -> {
+            ScheduleSettingsScreen(
+                viewModel = viewModel,
+                onBack = { subPage = SettingsSubPage.None }
+            )
+            return
+        }
+        SettingsSubPage.FolderHide -> {
+            FolderHideSettingsScreen(
+                viewModel = viewModel,
+                onBack = { subPage = SettingsSubPage.None }
+            )
+            return
+        }
         SettingsSubPage.Appearance -> {
             AppearanceSettingsScreen(
                 viewModel = viewModel,
@@ -104,6 +159,10 @@ fun SettingsScreen(viewModel: WallpaperViewModel, popupViewModel: KLVWPopupViewM
             )
             return
         }
+        SettingsSubPage.About -> {
+            AboutSettingsScreen(onBack = { subPage = SettingsSubPage.None })
+            return
+        }
         SettingsSubPage.None -> Unit
     }
 
@@ -119,61 +178,48 @@ fun SettingsScreen(viewModel: WallpaperViewModel, popupViewModel: KLVWPopupViewM
         CurrentSchemeBanner(viewModel = viewModel)
 
         SettingsGroupLabel("壁纸")
-        SettingsSection(title = "壁纸显示") {
-            WallpaperDisplaySection(
-                viewModel = viewModel,
-                onOpenSharpnessLogs = { showSharpnessLogs = true }
-            )
-        }
-
-        SettingsSection(title = "壁纸手势") {
-            SettingToggle(
-                icon = Icons.Default.TouchApp,
-                title = "双击桌面切换壁纸",
-                subtitle = "需已启用 KLVW 动态壁纸；按优先级取文件夹（预设→时段→当前指定→默认）。部分桌面可能拦截触摸。",
-                checked = state.doubleTapEnabled,
-                onCheckedChange = { viewModel.setDoubleTapEnabled(it) }
-            )
-        }
-
-        SettingsSection(title = "动态壁纸") {
-            SettingAction(
+        SettingsSection(title = "入口") {
+            SettingsNavEntry(
                 icon = Icons.Default.Tune,
-                title = "启用动态壁纸",
-                subtitle = "将 KLVW 设为动态壁纸服务",
-                onClick = {
-                    try {
-                        val intent = Intent(WallpaperManager.ACTION_LIVE_WALLPAPER_CHOOSER)
-                        context.startActivity(intent)
-                    } catch (_: Exception) { }
-                }
+                title = "基础设置",
+                subtitle = "适应模式、锐度、旋转、手势与动态壁纸",
+                onClick = { subPage = SettingsSubPage.Basics }
             )
         }
 
         SettingsGroupLabel("自动化")
-        SettingsSection(title = "KLVW 显示控制") {
-            DisplayControlSection(popupViewModel = popupViewModel)
-        }
-
-        SettingsSection(title = "壁纸定时器") {
-            TimerControlSettingsSection(popupViewModel = popupViewModel)
-            TimerNotificationSection(popupViewModel = popupViewModel)
-            TimerGlobalOffSection(popupViewModel = popupViewModel)
-        }
-
-        // Companion toggles stay on main settings (not moved to 其他功能).
-        SettingsSection(title = "预设方案") {
-            PresetSettingsSection(viewModel = viewModel)
-        }
-
-        SettingsSection(title = "时段方案") {
-            ScheduleSettingsSection(viewModel = viewModel)
-        }
-
-        // Visible only while hide-mode is OFF; when ON, only the QS tile can turn it off.
-        if (!state.folderHideMode) {
-            SettingsSection(title = "文件夹隐藏") {
-                FolderHideSettingsSection(viewModel = viewModel)
+        SettingsSection(title = "入口") {
+            SettingsNavEntry(
+                icon = Icons.Default.PhoneAndroid,
+                title = "KLVW 显示控制",
+                subtitle = "解锁轮换与相关选项",
+                onClick = { subPage = SettingsSubPage.DisplayControl }
+            )
+            SettingsNavEntry(
+                icon = Icons.Default.Timer,
+                title = "壁纸定时器",
+                subtitle = "桌面/锁屏定时、通知与全局关闭策略",
+                onClick = { subPage = SettingsSubPage.Timer }
+            )
+            SettingsNavEntry(
+                icon = Icons.Default.Star,
+                title = "预设方案",
+                subtitle = "最多三套互斥场景；可各加快捷磁贴",
+                onClick = { subPage = SettingsSubPage.Preset }
+            )
+            SettingsNavEntry(
+                icon = Icons.Default.Schedule,
+                title = "时段方案",
+                subtitle = "按时间窗口自动切换文件夹",
+                onClick = { subPage = SettingsSubPage.Schedule }
+            )
+            if (!state.folderHideMode) {
+                SettingsNavEntry(
+                    icon = Icons.Default.VisibilityOff,
+                    title = "文件夹隐藏",
+                    subtitle = "隐藏隐私标记文件夹；开启后仅磁贴可关闭",
+                    onClick = { subPage = SettingsSubPage.FolderHide }
+                )
             }
         }
 
@@ -203,41 +249,12 @@ fun SettingsScreen(viewModel: WallpaperViewModel, popupViewModel: KLVWPopupViewM
                 subtitle = "快捷设置磁贴、手表与表盘配置",
                 onClick = { subPage = SettingsSubPage.Other }
             )
-        }
-
-        SettingsSection(title = "关于") {
-            val versionName = remember(context) {
-                runCatching {
-                    context.packageManager
-                        .getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(0))
-                        .versionName
-                }.getOrNull().orEmpty().ifBlank { "?" }
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(SurfaceGlass)
-                    .padding(16.dp)
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Default.Info, contentDescription = null,
-                            modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
-                        Text("KLVW 壁纸", style = MaterialTheme.typography.titleMedium)
-                    }
-                    Text("版本 $versionName", style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("Samsung UI 8 · Android 16 · Vulkan GPU",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.height(4.dp))
-                    Text("Tasker 插件：在 Tasker → 新建任务 → + → 插件 → KLVW Wallpaper 中添加动作",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        lineHeight = MaterialTheme.typography.bodySmall.lineHeight)
-                }
-            }
+            SettingsNavEntry(
+                icon = Icons.Default.Info,
+                title = "关于",
+                subtitle = "版本信息与 Tasker 插件说明",
+                onClick = { subPage = SettingsSubPage.About }
+            )
         }
 
         Spacer(Modifier.height(80.dp))
@@ -297,6 +314,163 @@ private fun SettingsSubPageScaffold(
         }
         content()
         Spacer(Modifier.height(80.dp))
+    }
+}
+
+@Composable
+private fun BasicsSettingsScreen(
+    viewModel: WallpaperViewModel,
+    onOpenSharpnessLogs: () -> Unit,
+    onBack: () -> Unit
+) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    SettingsSubPageScaffold(title = "基础设置", onBack = onBack) {
+        SettingsSection(title = "壁纸显示") {
+            WallpaperDisplaySection(
+                viewModel = viewModel,
+                onOpenSharpnessLogs = onOpenSharpnessLogs
+            )
+        }
+        SettingsSection(title = "壁纸手势") {
+            SettingToggle(
+                icon = Icons.Default.TouchApp,
+                title = "双击桌面切换壁纸",
+                subtitle = "需已启用 KLVW 动态壁纸；按优先级取文件夹（预设→时段→当前指定→默认）。部分桌面可能拦截触摸。",
+                checked = state.doubleTapEnabled,
+                onCheckedChange = { viewModel.setDoubleTapEnabled(it) }
+            )
+        }
+        SettingsSection(title = "动态壁纸") {
+            SettingAction(
+                icon = Icons.Default.Tune,
+                title = "启用动态壁纸",
+                subtitle = "将 KLVW 设为动态壁纸服务",
+                onClick = {
+                    try {
+                        val intent = Intent(WallpaperManager.ACTION_LIVE_WALLPAPER_CHOOSER)
+                        context.startActivity(intent)
+                    } catch (_: Exception) { }
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun DisplayControlSettingsScreen(
+    popupViewModel: KLVWPopupViewModel,
+    onBack: () -> Unit
+) {
+    SettingsSubPageScaffold(title = "KLVW 显示控制", onBack = onBack) {
+        SettingsSection(title = "显示控制") {
+            DisplayControlSection(popupViewModel = popupViewModel)
+        }
+    }
+}
+
+@Composable
+private fun TimerSettingsScreen(
+    popupViewModel: KLVWPopupViewModel,
+    onBack: () -> Unit
+) {
+    SettingsSubPageScaffold(title = "壁纸定时器", onBack = onBack) {
+        SettingsSection(title = "定时器") {
+            TimerControlSettingsSection(popupViewModel = popupViewModel)
+            TimerNotificationSection(popupViewModel = popupViewModel)
+            TimerGlobalOffSection(popupViewModel = popupViewModel)
+        }
+    }
+}
+
+@Composable
+private fun PresetSettingsScreen(
+    viewModel: WallpaperViewModel,
+    onBack: () -> Unit
+) {
+    SettingsSubPageScaffold(title = "预设方案", onBack = onBack) {
+        SettingsSection(title = "预设") {
+            PresetSettingsSection(viewModel = viewModel)
+        }
+    }
+}
+
+@Composable
+private fun ScheduleSettingsScreen(
+    viewModel: WallpaperViewModel,
+    onBack: () -> Unit
+) {
+    SettingsSubPageScaffold(title = "时段方案", onBack = onBack) {
+        SettingsSection(title = "时段") {
+            ScheduleSettingsSection(viewModel = viewModel)
+        }
+    }
+}
+
+@Composable
+private fun FolderHideSettingsScreen(
+    viewModel: WallpaperViewModel,
+    onBack: () -> Unit
+) {
+    SettingsSubPageScaffold(title = "文件夹隐藏", onBack = onBack) {
+        SettingsSection(title = "隐藏") {
+            FolderHideSettingsSection(viewModel = viewModel)
+        }
+    }
+}
+
+@Composable
+private fun AboutSettingsScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
+    val versionName = remember(context) {
+        runCatching {
+            context.packageManager
+                .getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(0))
+                .versionName
+        }.getOrNull().orEmpty().ifBlank { "?" }
+    }
+    SettingsSubPageScaffold(title = "关于", onBack = onBack) {
+        SettingsSection(title = "应用信息") {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(SurfaceGlass)
+                    .padding(16.dp)
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Info,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Text("KLVW 壁纸", style = MaterialTheme.typography.titleMedium)
+                    }
+                    Text(
+                        "版本 $versionName",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        "Samsung UI 8 · Android 16 · Vulkan GPU",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "Tasker 插件：在 Tasker → 新建任务 → + → 插件 → KLVW Wallpaper 中添加动作",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        lineHeight = MaterialTheme.typography.bodySmall.lineHeight
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -363,7 +537,7 @@ private fun AdvancedSettingsScreen(
     }
 }
 
-/** Watch + Quick Set tile configs (preset / schedule / hide companions stay on main). */
+/** Watch + Quick Set tile configs (preset / schedule / hide have their own settings pages). */
 @Composable
 private fun OtherFeaturesSettingsScreen(
     popupViewModel: KLVWPopupViewModel,
@@ -2249,11 +2423,13 @@ private fun CurrentSchemeBanner(viewModel: WallpaperViewModel) {
     // Button-state only: each layer has its own store; no mixing.
     val (title, detail) = when {
         state.presetEnabled -> {
-            val home = if (state.presetHomeIsVideo) "视频" else "图片"
-            val lock = if (state.presetLockIsVideo) "视频" else "图片"
-            val homeSrc = if (state.presetHomeSource == "folder") "文件夹" else "文件"
-            val lockSrc = if (state.presetLockSource == "folder") "文件夹" else "文件"
-            "当前方案：预设" to "读预设仓 · 桌面 $home/$homeSrc · 锁屏 $lock/$lockSrc"
+            val cfg = state.presetSlots[state.presetActiveSlot]
+            val home = if (cfg?.homeIsVideo == true) "视频" else "图片"
+            val lock = if (cfg?.lockIsVideo == true) "视频" else "图片"
+            val homeSrc = if (cfg?.homeSource == "folder") "文件夹" else "文件"
+            val lockSrc = if (cfg?.lockSource == "folder") "文件夹" else "文件"
+            "当前方案：预设${state.presetActiveSlot}" to
+                "读预设仓 · 桌面 $home/$homeSrc · 锁屏 $lock/$lockSrc"
         }
         state.scheduleEnabled -> {
             val name = activeGroupName?.let { "「$it」" } ?: "（未选分组）"

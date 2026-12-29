@@ -10,6 +10,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import com.klvw.wallpaper.data.model.FolderType
 import com.klvw.wallpaper.data.model.WallpaperTarget
+import com.klvw.wallpaper.preset.PresetSlotConfig
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -141,8 +142,13 @@ class SettingsPreferences @Inject constructor(
         val SCHEDULE_GROUPS_JSON = stringPreferencesKey("schedule_groups_json")
         // Video sharpness: power | standard | quality
         val VIDEO_SHARPNESS_MODE = stringPreferencesKey("video_sharpness_mode")
-        // Scene preset (highest priority override)
+        // Scene preset (highest priority override) — up to 3 mutually exclusive slots
         val PRESET_ENABLED = booleanPreferencesKey("preset_enabled")
+        /** Active slot 1..3 while enabled; ignored when disabled. */
+        val PRESET_ACTIVE_SLOT = intPreferencesKey("preset_active_slot")
+        /** JSON map of slot configs; see [com.klvw.wallpaper.preset.PresetSlotConfig]. */
+        val PRESET_SLOTS_JSON = stringPreferencesKey("preset_slots_json")
+        // Legacy single-preset keys — migrated into slot 1 / kept in sync when writing slot 1
         val PRESET_HOME_URI = stringPreferencesKey("preset_home_uri")
         val PRESET_HOME_IS_VIDEO = booleanPreferencesKey("preset_home_is_video")
         /** file | folder */
@@ -271,27 +277,28 @@ class SettingsPreferences @Inject constructor(
     val presetEnabled: Flow<Boolean> = context.dataStore.data
         .map { it[Keys.PRESET_ENABLED] ?: false }
         .distinctUntilChanged()
-    val presetHomeUri: Flow<String?> = context.dataStore.data
-        .map { it[Keys.PRESET_HOME_URI] }
+    val presetActiveSlot: Flow<Int> = context.dataStore.data
+        .map { PresetSlotConfig.normalizeSlot(it[Keys.PRESET_ACTIVE_SLOT] ?: 1) }
         .distinctUntilChanged()
-    val presetHomeIsVideo: Flow<Boolean> = context.dataStore.data
-        .map { it[Keys.PRESET_HOME_IS_VIDEO] ?: false }
+    val presetSlots: Flow<Map<Int, PresetSlotConfig>> = context.dataStore.data
+        .map { prefs -> readPresetSlots(prefs) }
         .distinctUntilChanged()
-    val presetHomeSource: Flow<String> = context.dataStore.data
-        .map { it[Keys.PRESET_HOME_SOURCE] ?: "file" }
-        .distinctUntilChanged()
-    val presetLockUri: Flow<String?> = context.dataStore.data
-        .map { it[Keys.PRESET_LOCK_URI] }
-        .distinctUntilChanged()
-    val presetLockIsVideo: Flow<Boolean> = context.dataStore.data
-        .map { it[Keys.PRESET_LOCK_IS_VIDEO] ?: false }
-        .distinctUntilChanged()
-    val presetLockSource: Flow<String> = context.dataStore.data
-        .map { it[Keys.PRESET_LOCK_SOURCE] ?: "file" }
-        .distinctUntilChanged()
+    /** Active (or slot-1) home/lock fields for UI that still binds a single active config. */
+    val presetHomeUri: Flow<String?> = presetSlotsActiveField { it.homeUri }
+    val presetHomeIsVideo: Flow<Boolean> = presetSlotsActiveField { it.homeIsVideo }
+    val presetHomeSource: Flow<String> = presetSlotsActiveField { it.homeSource }
+    val presetLockUri: Flow<String?> = presetSlotsActiveField { it.lockUri }
+    val presetLockIsVideo: Flow<Boolean> = presetSlotsActiveField { it.lockIsVideo }
+    val presetLockSource: Flow<String> = presetSlotsActiveField { it.lockSource }
     val presetHistoryJson: Flow<String?> = context.dataStore.data
         .map { it[Keys.PRESET_HISTORY_JSON] }
         .distinctUntilChanged()
+
+    private fun <T> presetSlotsActiveField(pick: (PresetSlotConfig) -> T): Flow<T> =
+        combine(presetEnabled, presetActiveSlot, presetSlots) { enabled, active, slots ->
+            val slot = if (enabled) active else 1
+            pick(slots[slot] ?: PresetSlotConfig())
+        }.distinctUntilChanged()
     val folderHideMode: Flow<Boolean> = context.dataStore.data
         .map { it[Keys.FOLDER_HIDE_MODE] ?: false }
         .distinctUntilChanged()
@@ -936,6 +943,9 @@ class SettingsPreferences @Inject constructor(
             replKey(Keys.PRESET_HOME_URI)
             replKey(Keys.PRESET_LOCK_URI)
             replKey(Keys.PRESET_HISTORY_JSON)
+            replKey(Keys.PRESET_SLOTS_JSON)
+            // Keep legacy slot-1 keys aligned with slots JSON after remap.
+            syncLegacySlot1Keys(prefs, readPresetSlots(prefs)[1] ?: PresetSlotConfig())
         }
     }
 
@@ -943,36 +953,108 @@ class SettingsPreferences @Inject constructor(
         context.dataStore.edit { it[Keys.PRESET_ENABLED] = enabled }
     }
 
-    suspend fun setPresetHome(uri: String?, isVideo: Boolean, source: String? = null) {
+    suspend fun setPresetActiveSlot(slot: Int) {
+        val id = PresetSlotConfig.normalizeSlot(slot)
+        context.dataStore.edit { it[Keys.PRESET_ACTIVE_SLOT] = id }
+    }
+
+    /** Enable [slot] as the sole active preset (does not apply wallpapers). */
+    suspend fun setPresetActive(slot: Int) {
+        val id = PresetSlotConfig.normalizeSlot(slot)
         context.dataStore.edit {
-            if (uri.isNullOrBlank()) it.remove(Keys.PRESET_HOME_URI)
-            else it[Keys.PRESET_HOME_URI] = uri
-            it[Keys.PRESET_HOME_IS_VIDEO] = isVideo
-            if (source != null) it[Keys.PRESET_HOME_SOURCE] = source
+            it[Keys.PRESET_ENABLED] = true
+            it[Keys.PRESET_ACTIVE_SLOT] = id
         }
     }
 
-    suspend fun setPresetLock(uri: String?, isVideo: Boolean, source: String? = null) {
-        context.dataStore.edit {
-            if (uri.isNullOrBlank()) it.remove(Keys.PRESET_LOCK_URI)
-            else it[Keys.PRESET_LOCK_URI] = uri
-            it[Keys.PRESET_LOCK_IS_VIDEO] = isVideo
-            if (source != null) it[Keys.PRESET_LOCK_SOURCE] = source
+    suspend fun getPresetSlot(slot: Int): PresetSlotConfig {
+        ensurePresetSlotsMigrated()
+        val id = PresetSlotConfig.normalizeSlot(slot)
+        return readPresetSlots(context.dataStore.data.first())[id] ?: PresetSlotConfig()
+    }
+
+    /** Persist legacy single-preset keys into [Keys.PRESET_SLOTS_JSON] once. */
+    suspend fun ensurePresetSlotsMigrated() {
+        context.dataStore.edit { prefs ->
+            if (!prefs[Keys.PRESET_SLOTS_JSON].isNullOrBlank()) return@edit
+            val map = readPresetSlots(prefs)
+            prefs[Keys.PRESET_SLOTS_JSON] = PresetSlotConfig.encode(map)
+            syncLegacySlot1Keys(prefs, map[1] ?: PresetSlotConfig())
+            if (prefs[Keys.PRESET_ACTIVE_SLOT] == null) {
+                prefs[Keys.PRESET_ACTIVE_SLOT] = 1
+            }
         }
+    }
+
+    suspend fun updatePresetSlot(slot: Int, transform: (PresetSlotConfig) -> PresetSlotConfig) {
+        val id = PresetSlotConfig.normalizeSlot(slot)
+        context.dataStore.edit { prefs ->
+            val map = readPresetSlots(prefs).toMutableMap()
+            val next = transform(map[id] ?: PresetSlotConfig())
+            map[id] = next
+            prefs[Keys.PRESET_SLOTS_JSON] = PresetSlotConfig.encode(map)
+            if (id == 1) syncLegacySlot1Keys(prefs, next)
+        }
+    }
+
+    suspend fun setPresetHome(
+        slot: Int,
+        uri: String?,
+        isVideo: Boolean,
+        source: String? = null
+    ) {
+        updatePresetSlot(slot) { cfg ->
+            cfg.copy(
+                homeUri = uri?.takeIf { it.isNotBlank() },
+                homeIsVideo = isVideo,
+                homeSource = source?.takeIf { it.isNotBlank() } ?: cfg.homeSource
+            )
+        }
+    }
+
+    suspend fun setPresetLock(
+        slot: Int,
+        uri: String?,
+        isVideo: Boolean,
+        source: String? = null
+    ) {
+        updatePresetSlot(slot) { cfg ->
+            cfg.copy(
+                lockUri = uri?.takeIf { it.isNotBlank() },
+                lockIsVideo = isVideo,
+                lockSource = source?.takeIf { it.isNotBlank() } ?: cfg.lockSource
+            )
+        }
+    }
+
+    suspend fun setPresetHomeSource(slot: Int, source: String) {
+        updatePresetSlot(slot) {
+            it.copy(homeSource = source.ifBlank { "file" }, homeUri = null)
+        }
+    }
+
+    suspend fun setPresetLockSource(slot: Int, source: String) {
+        updatePresetSlot(slot) {
+            it.copy(lockSource = source.ifBlank { "file" }, lockUri = null)
+        }
+    }
+
+    /** @deprecated Prefer slot-aware APIs; writes slot 1 for callers not yet migrated. */
+    suspend fun setPresetHome(uri: String?, isVideo: Boolean, source: String? = null) {
+        setPresetHome(1, uri, isVideo, source)
+    }
+
+    /** @deprecated Prefer slot-aware APIs; writes slot 1 for callers not yet migrated. */
+    suspend fun setPresetLock(uri: String?, isVideo: Boolean, source: String? = null) {
+        setPresetLock(1, uri, isVideo, source)
     }
 
     suspend fun setPresetHomeSource(source: String) {
-        context.dataStore.edit {
-            it[Keys.PRESET_HOME_SOURCE] = source
-            it.remove(Keys.PRESET_HOME_URI)
-        }
+        setPresetHomeSource(1, source)
     }
 
     suspend fun setPresetLockSource(source: String) {
-        context.dataStore.edit {
-            it[Keys.PRESET_LOCK_SOURCE] = source
-            it.remove(Keys.PRESET_LOCK_URI)
-        }
+        setPresetLockSource(1, source)
     }
 
     suspend fun setPresetHistoryJson(json: String?) {
@@ -980,6 +1062,34 @@ class SettingsPreferences @Inject constructor(
             if (json.isNullOrBlank()) it.remove(Keys.PRESET_HISTORY_JSON)
             else it[Keys.PRESET_HISTORY_JSON] = json
         }
+    }
+
+    private fun readPresetSlots(prefs: Preferences): Map<Int, PresetSlotConfig> {
+        val raw = prefs[Keys.PRESET_SLOTS_JSON]
+        if (!raw.isNullOrBlank()) {
+            return PresetSlotConfig.decode(raw)
+        }
+        // Migrate legacy single-preset keys into slot 1.
+        val legacy = PresetSlotConfig(
+            homeUri = prefs[Keys.PRESET_HOME_URI],
+            homeIsVideo = prefs[Keys.PRESET_HOME_IS_VIDEO] ?: false,
+            homeSource = prefs[Keys.PRESET_HOME_SOURCE] ?: "file",
+            lockUri = prefs[Keys.PRESET_LOCK_URI],
+            lockIsVideo = prefs[Keys.PRESET_LOCK_IS_VIDEO] ?: false,
+            lockSource = prefs[Keys.PRESET_LOCK_SOURCE] ?: "file"
+        )
+        return PresetSlotConfig.emptyMap().toMutableMap().apply { this[1] = legacy }
+    }
+
+    private fun syncLegacySlot1Keys(prefs: MutablePreferences, cfg: PresetSlotConfig) {
+        if (cfg.homeUri.isNullOrBlank()) prefs.remove(Keys.PRESET_HOME_URI)
+        else prefs[Keys.PRESET_HOME_URI] = cfg.homeUri
+        prefs[Keys.PRESET_HOME_IS_VIDEO] = cfg.homeIsVideo
+        prefs[Keys.PRESET_HOME_SOURCE] = cfg.homeSource
+        if (cfg.lockUri.isNullOrBlank()) prefs.remove(Keys.PRESET_LOCK_URI)
+        else prefs[Keys.PRESET_LOCK_URI] = cfg.lockUri
+        prefs[Keys.PRESET_LOCK_IS_VIDEO] = cfg.lockIsVideo
+        prefs[Keys.PRESET_LOCK_SOURCE] = cfg.lockSource
     }
 
     suspend fun setFolderHideMode(enabled: Boolean) {

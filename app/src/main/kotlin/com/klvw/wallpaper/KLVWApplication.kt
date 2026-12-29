@@ -67,6 +67,7 @@ class KLVWApplication : Application(), SingletonImageLoader.Factory {
         super.onCreate()
         // Keep Hilt singletons rooted for process lifetime.
         presetManager
+        appScope.launch { prefs.ensurePresetSlotsMigrated() }
         VideoPlaybackPositions.init(this)
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(

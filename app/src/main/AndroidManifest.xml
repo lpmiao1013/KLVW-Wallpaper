@@ -280,11 +280,37 @@
                 android:value="true" />
         </service>
 
-        <!-- Scene preset QS tile — toggle highest-priority home/lock preset. -->
+        <!-- Scene preset QS tiles — mutually exclusive slots 1..3. -->
         <service
             android:name=".tile.PresetTileService"
             android:exported="true"
-            android:label="@string/preset_tile_label"
+            android:label="@string/preset_tile_label_1"
+            android:icon="@drawable/ic_qs_preset"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.ACTIVE_TILE"
+                android:value="true" />
+        </service>
+        <service
+            android:name=".tile.Preset2TileService"
+            android:exported="true"
+            android:label="@string/preset_tile_label_2"
+            android:icon="@drawable/ic_qs_preset"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.ACTIVE_TILE"
+                android:value="true" />
+        </service>
+        <service
+            android:name=".tile.Preset3TileService"
+            android:exported="true"
+            android:label="@string/preset_tile_label_3"
             android:icon="@drawable/ic_qs_preset"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>
