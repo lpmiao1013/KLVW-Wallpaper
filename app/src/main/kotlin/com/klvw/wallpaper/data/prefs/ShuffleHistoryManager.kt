@@ -38,6 +38,31 @@ class ShuffleHistoryManager @Inject constructor(
     ): WallpaperItem? = pick(items, bucketKey(folderUri, type.name))
 
     /**
+     * Pick [count] items for an image grid group.
+     * Prefers unique URIs within the batch; when the folder is shorter than [count],
+     * allows duplicates (caller requirement for short folders).
+     */
+    suspend fun pickNextMany(
+        items: List<WallpaperItem>,
+        folderUri: String,
+        type: FolderType,
+        count: Int
+    ): List<WallpaperItem> {
+        if (items.isEmpty() || count <= 0) return emptyList()
+        val key = bucketKey(folderUri, type.name)
+        val result = ArrayList<WallpaperItem>(count)
+        val usedInBatch = mutableSetOf<String>()
+        repeat(count) {
+            val unique = items.filter { it.uri.toString() !in usedInBatch }
+            val pool = if (unique.isNotEmpty()) unique else items
+            val selected = pick(pool, key) ?: pool.random()
+            result += selected
+            usedInBatch += selected.uri.toString()
+        }
+        return result
+    }
+
+    /**
      * Pick the next item from a combined multi-folder pool.
      * The bucket key is derived from the sorted distinct folder URIs present in [items],
      * so the key is stable regardless of the order folders are returned from the DB.
