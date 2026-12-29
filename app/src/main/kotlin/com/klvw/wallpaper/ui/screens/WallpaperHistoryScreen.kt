@@ -451,8 +451,9 @@ fun WallpaperHistorySettingsScreen(
         }
     }
 
-    if (uiState.pendingDisableGridForSingle != null) {
+    uiState.pendingDisableGridForSingle?.let { pending ->
         DisableGridForSingleConfirmDialog(
+            pendingItem = pending,
             onConfirm = { viewModel.confirmDisableGridAndSetSingle() },
             onDismiss = { viewModel.cancelDisableGridForSingle() }
         )
