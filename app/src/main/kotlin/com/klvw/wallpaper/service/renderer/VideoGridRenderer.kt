@@ -53,6 +53,8 @@ class VideoGridRenderer(
     private val displayUtils: DisplayUtils
 ) {
     private val generation = AtomicInteger(0)
+    /** Bumps on in-place cell swaps so stale staggered setMediaItem posts are dropped. */
+    private val swapGeneration = AtomicInteger(0)
 
     private var surfaceHolder: SurfaceHolder? = null
     private var intentionalRelease = false
@@ -91,7 +93,7 @@ class VideoGridRenderer(
     private val dirty = AtomicBoolean(false)
 
     private class Cell(
-        val uri: Uri,
+        var uri: Uri,
         var player: ExoPlayer? = null,
         var surfaceTexture: SurfaceTexture? = null,
         var decoderSurface: Surface? = null,
@@ -105,8 +107,8 @@ class VideoGridRenderer(
 
     companion object {
         private const val TAG = "KLVW-VideoGrid"
-        /** Delay between starting each cell's decoder to flatten CMA/LMK peaks. */
-        private const val STAGGER_MS = 550L
+        /** Delay between starting / swapping each cell's decoder to flatten peaks. */
+        private const val STAGGER_MS = 850L
 
         private val EXTRA_ROTATE_90_CW = floatArrayOf(
             0f, -1f, 0f, 0f,
@@ -265,6 +267,83 @@ class VideoGridRenderer(
         }
     }
 
+    /**
+     * Same grid layout + warmed players: swap media in place (staggered) instead of
+     * tearing down EGL / N codecs. Returns false when a full [load] is required.
+     */
+    fun tryUpdateCells(
+        cellUris: List<String>,
+        gridSize: Int,
+        scaleMode: WallpaperScaleMode = this.scaleMode,
+        rotateMismatchEnabled: Boolean = this.rotateMismatchEnabled,
+        rotateMismatchCw: Boolean = this.rotateMismatchCw,
+        sharpnessMode: VideoSharpnessMode = this.sharpnessMode,
+        overrides: Map<String, MediaDisplayOverride> = this.overrides
+    ): Boolean {
+        if (!usingGlPath || intentionalRelease) return false
+        // OES default buffer was sized for the previous sharpness — rebuild if it changes.
+        if (sharpnessMode != this.sharpnessMode) return false
+        val size = ImageGrid.normalizeSize(gridSize)
+        val (c, r) = ImageGrid.colsRows(size)
+        if (c != cols || r != rows || cells.size != c * r) return false
+        // Wait until initial stagger finished; otherwise race with startCellPlayer.
+        if (cells.any { it.player == null || it.decoderSurface == null }) return false
+        val uris = cellUris.map { it.trim() }.filter { it.isNotEmpty() }
+        if (uris.isEmpty()) return false
+        val resolved = List(cells.size) { i -> uris[i % uris.size] }
+        val handler = glHandler ?: return false
+        val gen = generation.get()
+
+        this.scaleMode = scaleMode
+        this.rotateMismatchEnabled = rotateMismatchEnabled
+        this.rotateMismatchCw = rotateMismatchCw
+        this.overrides = overrides
+
+        val swapId = swapGeneration.incrementAndGet()
+        val cellW = (screenW / cols).coerceAtLeast(1)
+        val cellH = (screenH / rows).coerceAtLeast(1)
+        var delayIndex = 0
+        cells.forEachIndexed { index, cell ->
+            val newUri = Uri.parse(resolved[index])
+            if (cell.uri == newUri) return@forEachIndexed
+            cell.uri = newUri
+            val slot = delayIndex++
+            handler.postDelayed({
+                if (intentionalRelease ||
+                    gen != generation.get() ||
+                    swapId != swapGeneration.get()
+                ) {
+                    return@postDelayed
+                }
+                try {
+                    replaceCellMedia(cell, cellW, cellH, gen, handler)
+                } catch (t: Throwable) {
+                    Log.e(TAG, "cell swap failed index=$index", t)
+                }
+            }, slot * STAGGER_MS)
+        }
+        Log.i(TAG, "in-place swap cells=${delayIndex}/${cells.size} stagger=${STAGGER_MS}ms")
+        return true
+    }
+
+    private fun replaceCellMedia(
+        cell: Cell,
+        cellW: Int,
+        cellH: Int,
+        gen: Int,
+        handler: Handler
+    ) {
+        val player = cell.player
+        if (player == null) {
+            startCellPlayer(cell, cellW, cellH, gen, handler)
+            return
+        }
+        // Reuse decoder instance where possible — avoid stop()/release of the player.
+        player.setMediaItem(MediaItem.fromUri(cell.uri), 0L)
+        player.prepare()
+        player.playWhenReady = true
+    }
+
     private fun startCellPlayer(
         cell: Cell,
         cellW: Int,
@@ -414,6 +493,7 @@ class VideoGridRenderer(
     fun release() {
         intentionalRelease = true
         generation.incrementAndGet()
+        swapGeneration.incrementAndGet()
         val handler = glHandler
         val thread = glThread
         glHandler = null
@@ -436,6 +516,7 @@ class VideoGridRenderer(
     suspend fun releaseSuspending() {
         intentionalRelease = true
         generation.incrementAndGet()
+        swapGeneration.incrementAndGet()
         val handler = glHandler
         val thread = glThread
         glHandler = null
