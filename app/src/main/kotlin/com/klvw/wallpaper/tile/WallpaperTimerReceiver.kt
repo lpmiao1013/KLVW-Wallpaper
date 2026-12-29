@@ -33,6 +33,7 @@ class WallpaperTimerReceiver : BroadcastReceiver() {
         fun scheduleManager(): com.klvw.wallpaper.schedule.ScheduleManager
         fun mediaDisplayOverrides(): MediaDisplayOverrideStore
         fun imageGridApplier(): com.klvw.wallpaper.data.repository.ImageGridApplier
+        fun videoGridApplier(): com.klvw.wallpaper.data.repository.VideoGridApplier
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -71,9 +72,12 @@ class WallpaperTimerReceiver : BroadcastReceiver() {
                             else -> prefs.homeIsVideo.first()
                         }
                         val type = if (isVideo) FolderType.VIDEO else FolderType.IMAGE
-                        if (type == FolderType.IMAGE && ep.imageGridApplier().tryAdvance(target)) {
-                            // Grid collage applied for this screen.
-                        } else {
+                        val gridHandled = when (type) {
+                            FolderType.IMAGE -> ep.imageGridApplier().tryAdvance(target)
+                            FolderType.VIDEO -> ep.videoGridApplier().tryAdvance(target)
+                            else -> false
+                        }
+                        if (!gridHandled) {
                             // Preset > schedule > tabbar > default
                             val uri = ep.scheduleManager().resolveFolderUri(target, type)
                             if (uri != null) {

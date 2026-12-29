@@ -34,6 +34,7 @@ class ScreenUnlockReceiver : BroadcastReceiver() {
         fun scheduleManager(): ScheduleManager
         fun mediaDisplayOverrides(): MediaDisplayOverrideStore
         fun imageGridApplier(): com.klvw.wallpaper.data.repository.ImageGridApplier
+        fun videoGridApplier(): com.klvw.wallpaper.data.repository.VideoGridApplier
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -103,9 +104,12 @@ class ScreenUnlockReceiver : BroadcastReceiver() {
             else -> false
         }
         val type = if (isVideo) FolderType.VIDEO else FolderType.IMAGE
-        if (type == FolderType.IMAGE && ep.imageGridApplier().tryAdvance(target)) {
-            return true
+        val gridHandled = when (type) {
+            FolderType.IMAGE -> ep.imageGridApplier().tryAdvance(target)
+            FolderType.VIDEO -> ep.videoGridApplier().tryAdvance(target)
+            else -> false
         }
+        if (gridHandled) return true
         val folderUri = ep.scheduleManager().resolveFolderUri(target, type) ?: return false
         val items = ep.folderRepository().getItemsFromFolder(folderUri, type)
         val item = ep.shuffleHistoryManager().pickNext(items, folderUri, type) ?: return false

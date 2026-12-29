@@ -31,6 +31,7 @@ class TimerActionReceiver : BroadcastReceiver() {
         fun shuffleHistoryManager(): ShuffleHistoryManager
         fun scheduleManager(): ScheduleManager
         fun imageGridApplier(): com.klvw.wallpaper.data.repository.ImageGridApplier
+        fun videoGridApplier(): com.klvw.wallpaper.data.repository.VideoGridApplier
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -58,7 +59,7 @@ class TimerActionReceiver : BroadcastReceiver() {
                             key, ep.prefs(),
                             ep.folderRepository(), ep.wallpaperRepository(),
                             ep.shuffleHistoryManager(), ep.scheduleManager(),
-                            ep.imageGridApplier()
+                            ep.imageGridApplier(), ep.videoGridApplier()
                         )
                     }
                     else -> {
@@ -129,7 +130,8 @@ class TimerActionReceiver : BroadcastReceiver() {
             wallpaperRepository: WallpaperRepository,
             shuffleHistoryManager: ShuffleHistoryManager,
             scheduleManager: ScheduleManager,
-            imageGridApplier: com.klvw.wallpaper.data.repository.ImageGridApplier? = null
+            imageGridApplier: com.klvw.wallpaper.data.repository.ImageGridApplier? = null,
+            videoGridApplier: com.klvw.wallpaper.data.repository.VideoGridApplier? = null
         ) {
             val screen = WallpaperTimerManager.normalizeKey(key)
             val target = when (screen) {
@@ -141,7 +143,12 @@ class TimerActionReceiver : BroadcastReceiver() {
                 else -> prefs.homeIsVideo.first()
             }
             val type = if (isVideo) FolderType.VIDEO else FolderType.IMAGE
-            if (type == FolderType.IMAGE && imageGridApplier?.tryAdvance(target) == true) return
+            val gridHandled = when (type) {
+                FolderType.IMAGE -> imageGridApplier?.tryAdvance(target) == true
+                FolderType.VIDEO -> videoGridApplier?.tryAdvance(target) == true
+                else -> false
+            }
+            if (gridHandled) return
             val folderUri = scheduleManager.resolveFolderUri(target, type) ?: return
             val items = folderRepository.getItemsFromFolder(folderUri, type)
             val item = shuffleHistoryManager.pickNext(items, folderUri, type) ?: return

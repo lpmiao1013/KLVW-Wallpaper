@@ -16,6 +16,7 @@ import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.ViewConfiguration
 import com.klvw.wallpaper.data.model.FolderType
+import com.klvw.wallpaper.data.model.ImageGrid
 import com.klvw.wallpaper.data.model.VideoSharpnessMode
 import com.klvw.wallpaper.data.model.WallpaperScaleMode
 import com.klvw.wallpaper.data.model.WallpaperTarget
@@ -24,9 +25,11 @@ import com.klvw.wallpaper.data.prefs.SettingsPreferences
 import com.klvw.wallpaper.data.prefs.ShuffleHistoryManager
 import com.klvw.wallpaper.data.repository.FolderRepository
 import com.klvw.wallpaper.data.repository.ImageGridApplier
+import com.klvw.wallpaper.data.repository.VideoGridApplier
 import com.klvw.wallpaper.data.repository.WallpaperRepository
 import com.klvw.wallpaper.schedule.ScheduleManager
 import com.klvw.wallpaper.service.renderer.EGLImageRenderer
+import com.klvw.wallpaper.service.renderer.VideoGridRenderer
 import com.klvw.wallpaper.service.renderer.VideoPlaybackPositions
 import com.klvw.wallpaper.service.renderer.VideoRenderer
 import com.klvw.wallpaper.util.DisplayUtils
@@ -51,7 +54,11 @@ private data class HomeCollectParams(
     val rotateEn: Boolean,
     val rotateCw: Boolean,
     val sharpness: String,
-    val playOnce: Boolean
+    val playOnce: Boolean,
+    val videoGridMode: String,
+    val videoGridSize: Int,
+    val videoGridCells: List<String>,
+    val overrides: Map<String, com.klvw.wallpaper.data.prefs.MediaDisplayOverride>
 )
 
 @AndroidEntryPoint
@@ -66,6 +73,7 @@ class KLVWallpaperService : WallpaperService() {
     @Inject lateinit var sharpnessLogStore: SharpnessLogStore
     @Inject lateinit var mediaDisplayOverrides: MediaDisplayOverrideStore
     @Inject lateinit var imageGridApplier: ImageGridApplier
+    @Inject lateinit var videoGridApplier: VideoGridApplier
 
     override fun onCreateEngine(): Engine = KLVWallpaperEngine()
 
@@ -75,6 +83,7 @@ class KLVWallpaperService : WallpaperService() {
         private var colorJob: Job? = null
         private var imageRenderer: EGLImageRenderer? = null
         private var videoRenderer: VideoRenderer? = null
+        private var videoGridRenderer: VideoGridRenderer? = null
         private var isVideo = false
         private var forceIconColor: String = "auto"
         private var computedWallpaperColors: WallpaperColors? = null
@@ -97,6 +106,7 @@ class KLVWallpaperService : WallpaperService() {
             override fun onReceive(ctx: Context, intent: Intent) {
                 if (intent.action == Intent.ACTION_SCREEN_OFF && isVideo) {
                     videoRenderer?.pause()
+                    videoGridRenderer?.pause()
                 }
             }
         }
@@ -214,10 +224,17 @@ class KLVWallpaperService : WallpaperService() {
                     ) { state, scale, ov, playOnceGlobal ->
                         arrayOf(state, scale, ov, playOnceGlobal)
                     },
+                    combine(
+                        prefs.homeVideoGridMode,
+                        prefs.homeVideoGridSize,
+                        prefs.homeVideoGridCellUris
+                    ) { mode, size, cells ->
+                        Triple(mode, size, cells)
+                    },
                     prefs.rotateMismatchEnabled,
                     prefs.rotateMismatchCw,
                     prefs.videoSharpnessMode
-                ) { pack, rotateEn, rotateCw, sharpness ->
+                ) { pack, grid, rotateEn, rotateCw, sharpness ->
                     @Suppress("UNCHECKED_CAST")
                     val state = pack[0] as Pair<String?, Boolean>
                     val globalScale = pack[1] as String
@@ -231,7 +248,8 @@ class KLVWallpaperService : WallpaperService() {
                         uri, playOnceGlobal, ov
                     )
                     HomeCollectParams(
-                        uri, state.second, scale, rotateOv, rotateEn, rotateCw, sharpness, playOnce
+                        uri, state.second, scale, rotateOv, rotateEn, rotateCw, sharpness, playOnce,
+                        grid.first, grid.second, grid.third, ov
                     )
                 }.collect { q ->
                     try {
@@ -258,22 +276,67 @@ class KLVWallpaperService : WallpaperService() {
                             lastSurfaceH = sh
                         }
                         if (q.isVideo) {
-                            videoRenderer = VideoRenderer(
-                                applicationContext, displayUtils, sharpnessLogStore
-                            )
-                            videoRenderer!!.load(
-                                Uri.parse(uri),
-                                holder,
-                                mode,
-                                q.rotateOverride,
-                                q.rotateEn,
-                                q.rotateCw,
-                                sharpness,
-                                playOnce = q.playOnce,
-                                onPlaybackEnded = if (q.playOnce) {
-                                    { advanceAfterVideoEnded() }
-                                } else null
-                            )
+                            val useGrid = ImageGrid.isEnabled(q.videoGridMode) &&
+                                q.videoGridCells.isNotEmpty()
+                            if (useGrid) {
+                                val gridOk = withContext(Dispatchers.IO) {
+                                    try {
+                                        videoGridRenderer = VideoGridRenderer(
+                                            applicationContext, displayUtils
+                                        )
+                                        videoGridRenderer!!.load(
+                                            cellUris = q.videoGridCells,
+                                            gridSize = q.videoGridSize,
+                                            holder = holder,
+                                            scaleMode = mode,
+                                            rotateMismatchEnabled = q.rotateEn,
+                                            rotateMismatchCw = q.rotateCw,
+                                            sharpnessMode = sharpness,
+                                            overrides = q.overrides
+                                        )
+                                        true
+                                    } catch (_: Throwable) {
+                                        try { videoGridRenderer?.release() } catch (_: Throwable) {}
+                                        videoGridRenderer = null
+                                        false
+                                    }
+                                }
+                                if (!gridOk) {
+                                    videoRenderer = VideoRenderer(
+                                        applicationContext, displayUtils, sharpnessLogStore
+                                    )
+                                    videoRenderer!!.load(
+                                        Uri.parse(uri),
+                                        holder,
+                                        mode,
+                                        q.rotateOverride,
+                                        q.rotateEn,
+                                        q.rotateCw,
+                                        sharpness,
+                                        playOnce = q.playOnce,
+                                        onPlaybackEnded = if (q.playOnce) {
+                                            { advanceAfterVideoEnded() }
+                                        } else null
+                                    )
+                                }
+                            } else {
+                                videoRenderer = VideoRenderer(
+                                    applicationContext, displayUtils, sharpnessLogStore
+                                )
+                                videoRenderer!!.load(
+                                    Uri.parse(uri),
+                                    holder,
+                                    mode,
+                                    q.rotateOverride,
+                                    q.rotateEn,
+                                    q.rotateCw,
+                                    sharpness,
+                                    playOnce = q.playOnce,
+                                    onPlaybackEnded = if (q.playOnce) {
+                                        { advanceAfterVideoEnded() }
+                                    } else null
+                                )
+                            }
                         } else {
                             imageRenderer = EGLImageRenderer(applicationContext, displayUtils)
                             imageRenderer!!.load(
@@ -304,7 +367,8 @@ class KLVWallpaperService : WallpaperService() {
             lastSurfaceW = width
             lastSurfaceH = height
             if (isVideo) {
-                videoRenderer?.surfaceChanged(width, height)
+                videoGridRenderer?.surfaceChanged(width, height)
+                    ?: videoRenderer?.surfaceChanged(width, height)
                 return
             }
             val uri = lastUri ?: return
@@ -336,7 +400,13 @@ class KLVWallpaperService : WallpaperService() {
         override fun onVisibilityChanged(visible: Boolean) {
             super.onVisibilityChanged(visible)
             if (isVideo) {
-                if (visible) videoRenderer?.resume() else videoRenderer?.pause()
+                if (visible) {
+                    videoGridRenderer?.resume()
+                    videoRenderer?.resume()
+                } else {
+                    videoGridRenderer?.pause()
+                    videoRenderer?.pause()
+                }
             }
         }
 
@@ -379,11 +449,14 @@ class KLVWallpaperService : WallpaperService() {
 
         private suspend fun advanceWallpaper(useVideo: Boolean) {
             val type = if (useVideo) FolderType.VIDEO else FolderType.IMAGE
-            if (type == FolderType.IMAGE &&
-                imageGridApplier.tryAdvance(WallpaperTarget.HOME, fromDoubleTap = true)
-            ) {
-                return
+            val gridHandled = when (type) {
+                FolderType.IMAGE ->
+                    imageGridApplier.tryAdvance(WallpaperTarget.HOME, fromDoubleTap = true)
+                FolderType.VIDEO ->
+                    videoGridApplier.tryAdvance(WallpaperTarget.HOME, fromDoubleTap = true)
+                else -> false
             }
+            if (gridHandled) return
             val folderUri = scheduleManager.resolveFolderUri(WallpaperTarget.HOME, type)
                 ?: return
             val items = folderRepository.getItemsFromFolder(folderUri, type)
@@ -402,6 +475,7 @@ class KLVWallpaperService : WallpaperService() {
             colorJob?.cancel()
             colorJob = null
             videoRenderer?.detachSurface()
+            videoGridRenderer?.detachSurface()
             release()
         }
 
@@ -424,6 +498,8 @@ class KLVWallpaperService : WallpaperService() {
         private suspend fun releaseRenderersSuspending() {
             try { imageRenderer?.release() } catch (_: Throwable) {}
             imageRenderer = null
+            try { videoGridRenderer?.releaseSuspending() } catch (_: Throwable) {}
+            videoGridRenderer = null
             try { videoRenderer?.releaseSuspending() } catch (_: Throwable) {}
             videoRenderer = null
             computedWallpaperColors = null
@@ -432,6 +508,8 @@ class KLVWallpaperService : WallpaperService() {
         private fun release() {
             try { imageRenderer?.release() } catch (_: Throwable) {}
             imageRenderer = null
+            try { videoGridRenderer?.release() } catch (_: Throwable) {}
+            videoGridRenderer = null
             try { videoRenderer?.release() } catch (_: Throwable) {}
             videoRenderer = null
             computedWallpaperColors = null

@@ -1160,7 +1160,7 @@ class WallpaperViewModel @Inject constructor(
             && !wallpaperRepository.isLockServiceActive()
         val success = when {
             videoGrid && fromRandom -> "已随机应用视频宫格"
-            videoGrid -> "已应用视频宫格（暂播第一格，多格同屏待引擎）"
+            videoGrid -> "已应用视频宫格"
             grid && fromRandom -> "已随机应用图片宫格"
             grid -> "已应用图片宫格"
             fromRandom -> "已随机设为壁纸"
