@@ -25,8 +25,10 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
@@ -805,20 +807,35 @@ internal fun MediaPreviewDialog(
         )
     }
 
+    val showPlayOnce = workingItem.type == FolderType.VIDEO && onPlayOnceOverrideChange != null
+    val showOverrides =
+        onScaleOverrideChange != null || onRotateOverrideChange != null || showPlayOnce
+    val dialogMaxHeight = (config.screenHeightDp * 0.92f).dp
+
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth(0.92f),
+            modifier = Modifier
+                .fillMaxWidth(0.92f)
+                .then(
+                    if (showOverrides) Modifier.height(dialogMaxHeight)
+                    else Modifier.heightIn(max = dialogMaxHeight)
+                ),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-        // Video player needs a fixed size; images shrink the dialog to their natural aspect ratio.
-        val boxModifier = if (item.type == FolderType.VIDEO && videoPlaying)
-            Modifier.size(maxWidth, maxHeight)
-        else
-            Modifier.fillMaxWidth(0.85f).heightIn(max = maxHeight)
+        // With override chips below, media must shrink (weight) so controls stay on-screen.
+        val boxModifier = when {
+            showOverrides -> Modifier
+                .weight(1f)
+                .fillMaxWidth()
+            item.type == FolderType.VIDEO && videoPlaying ->
+                Modifier.size(maxWidth, maxHeight)
+            else ->
+                Modifier.fillMaxWidth(0.85f).heightIn(max = maxHeight)
+        }
         Box(
             modifier = boxModifier
                 .clip(RoundedCornerShape(16.dp))
@@ -976,13 +993,14 @@ internal fun MediaPreviewDialog(
             }
         }
 
-        val showPlayOnce = workingItem.type == FolderType.VIDEO && onPlayOnceOverrideChange != null
-        if (onScaleOverrideChange != null || onRotateOverrideChange != null || showPlayOnce) {
+        if (showOverrides) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(max = (config.screenHeightDp * 0.4f).dp)
                     .clip(RoundedCornerShape(12.dp))
                     .background(Color(0xFF1A1A1A))
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
