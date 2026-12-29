@@ -63,10 +63,16 @@ data class WallpaperHistoryEntry(
     fun cellAsWallpaperItem(index: Int): WallpaperItem? {
         val uri = cellUris.getOrNull(index)?.takeIf { it.isNotBlank() } ?: return null
         return try {
+            val rawName = uri.substringAfterLast('/').substringAfterLast(':')
+            val decoded = try {
+                android.net.Uri.decode(rawName)
+            } catch (_: Exception) {
+                rawName
+            }
             WallpaperItem(
                 uri = android.net.Uri.parse(uri),
                 type = FolderType.IMAGE,
-                displayName = uri.substringAfterLast('/').ifBlank { "格${index + 1}" },
+                displayName = decoded.ifBlank { "格${index + 1}" },
                 folderUri = folderUri
             )
         } catch (_: Exception) {

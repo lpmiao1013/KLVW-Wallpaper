@@ -136,7 +136,13 @@ fun WallpaperPickerScreen(viewModel: WallpaperViewModel) {
         else -> state.homeImageGridCellUris
     }
     val imageGridActive = state.mediaTab == MediaTab.IMAGE && ImageGrid.isEnabled(gridModeForTarget)
-    val imageGridManual = imageGridActive && gridModeForTarget == ImageGrid.MODE_MANUAL
+    val gridDraftManual = when (state.target) {
+        WallpaperTarget.LOCK -> state.lockImageGridDraftManual
+        else -> state.homeImageGridDraftManual
+    }
+    // Draft or confirmed manual — allow multi-select; rotation still follows prefs until confirm.
+    val imageGridManual = imageGridActive &&
+        (gridDraftManual || gridModeForTarget == ImageGrid.MODE_MANUAL)
     val onItemClick = remember(viewModel, imageGridManual) {
         { item: WallpaperItem ->
             if (imageGridManual) {
@@ -468,30 +474,45 @@ fun WallpaperPickerScreen(viewModel: WallpaperViewModel) {
                     WallpaperTarget.HOME
                 }
                 val need = ImageGrid.cellCount(gridSizeForTarget)
+                val manualSelected = imageGridManual
+                val autoSelected = !manualSelected
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    Text(
+                        "宫格填格",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
+                    )
                     FilterChip(
-                        selected = gridModeForTarget == ImageGrid.MODE_AUTO,
-                        onClick = { viewModel.setImageGridMode(gridTarget, ImageGrid.MODE_AUTO) },
+                        selected = autoSelected,
+                        onClick = { viewModel.setImageGridFillAuto(gridTarget) },
                         enabled = tabsEnabled && state.target != WallpaperTarget.BOTH,
                         label = { Text("自动随机") }
                     )
                     FilterChip(
-                        selected = gridModeForTarget == ImageGrid.MODE_MANUAL,
-                        onClick = { viewModel.setImageGridMode(gridTarget, ImageGrid.MODE_MANUAL) },
+                        selected = manualSelected,
+                        onClick = { viewModel.beginImageGridManualDraft(gridTarget) },
                         enabled = tabsEnabled && state.target != WallpaperTarget.BOTH,
                         label = { Text("手动选择") }
                     )
-                    if (imageGridManual) {
+                    if (manualSelected) {
                         Text(
                             "${gridCellsForTarget.size}/$need",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1
                         )
+                        Button(
+                            onClick = { viewModel.confirmImageGridManual(gridTarget) },
+                            enabled = tabsEnabled && !state.isLoading,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Text("确认设置", maxLines = 1)
+                        }
                     }
                 }
             }

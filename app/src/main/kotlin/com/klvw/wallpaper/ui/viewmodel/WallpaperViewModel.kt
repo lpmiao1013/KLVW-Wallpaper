@@ -125,6 +125,13 @@ data class WallpaperUiState(
     val homeImageGridCellUris: List<String> = emptyList(),
     val lockImageGridCellUris: List<String> = emptyList(),
     /**
+     * Picker-only draft: user tapped 手动选择 but has not confirmed yet.
+     * Not persisted — process restart resets UI to prefs (usually 自动随机).
+     * While drafting, rotation still follows persisted mode (auto).
+     */
+    val homeImageGridDraftManual: Boolean = false,
+    val lockImageGridDraftManual: Boolean = false,
+    /**
      * When non-null, UI should confirm: setting this single image will disable
      * image-grid on the affected screen(s).
      */
@@ -678,8 +685,12 @@ class WallpaperViewModel @Inject constructor(
         val state = _state.value
         if (state.mediaTab == MediaTab.IMAGE && shouldUseImageGrid(state.target, state)) {
             viewModelScope.launch {
+                // Draft manual is not confirmed yet → still auto fill.
+                val preferManual =
+                    gridModeFor(state.target, state) == ImageGrid.MODE_MANUAL &&
+                        !isImageGridDraftManual(state.target, state)
                 applyImageGridFromPicker(
-                    preferManual = gridModeFor(state.target, state) == ImageGrid.MODE_MANUAL,
+                    preferManual = preferManual,
                     fromRandom = false
                 )
             }
@@ -840,33 +851,136 @@ class WallpaperViewModel @Inject constructor(
         }
     }
 
+    /** True while picking cells (draft or confirmed manual). */
+    fun isImageGridManualSelecting(target: WallpaperTarget, state: WallpaperUiState = _state.value): Boolean =
+        isImageGridDraftManual(target, state) ||
+            gridModeFor(target, state) == ImageGrid.MODE_MANUAL
+
+    private fun isImageGridDraftManual(target: WallpaperTarget, state: WallpaperUiState): Boolean =
+        when (target) {
+            WallpaperTarget.LOCK -> state.lockImageGridDraftManual
+            else -> state.homeImageGridDraftManual
+        }
+
+    private fun setDraftManual(target: WallpaperTarget, draft: Boolean) {
+        _state.update {
+            when (target) {
+                WallpaperTarget.LOCK -> it.copy(lockImageGridDraftManual = draft)
+                WallpaperTarget.HOME -> it.copy(homeImageGridDraftManual = draft)
+                WallpaperTarget.BOTH -> it.copy(
+                    homeImageGridDraftManual = draft,
+                    lockImageGridDraftManual = draft
+                )
+            }
+        }
+    }
+
     /** Toggle a URI in the manual grid selection for the current target. */
     fun toggleImageGridCell(uri: String) {
         val state = _state.value
         val target = state.target
         if (target == WallpaperTarget.BOTH) return
-        if (gridModeFor(target, state) != ImageGrid.MODE_MANUAL) return
+        if (!isImageGridManualSelecting(target, state)) return
         val size = gridSizeFor(target, state)
         val need = ImageGrid.cellCount(size)
         val current = gridCellsFor(target, state).toMutableList()
         if (uri in current) {
-            current.removeAll { it == uri }
+            current.remove(uri)
         } else if (current.size < need) {
             current += uri
         } else {
-            // Replace oldest when full.
+            // Full: drop oldest selection and add the new one (no need to deselect first).
             current.removeAt(0)
             current += uri
         }
         viewModelScope.launch { prefs.setImageGridCellUris(target, current) }
     }
 
-    fun setImageGridMode(target: WallpaperTarget, mode: String) {
-        viewModelScope.launch { prefs.setImageGridMode(target, mode) }
+    /**
+     * Basics settings / explicit mode write.
+     * [applyNow]: enable→compose group; disable→single image; size handled separately.
+     */
+    fun setImageGridMode(target: WallpaperTarget, mode: String, applyNow: Boolean = true) {
+        viewModelScope.launch {
+            val normalized = ImageGrid.normalizeMode(mode)
+            // Draft is picker-only; settings never leaves a hanging draft.
+            setDraftManual(target, false)
+            prefs.setImageGridMode(target, normalized)
+            if (!applyNow) return@launch
+            when (normalized) {
+                ImageGrid.MODE_OFF -> {
+                    val ok = imageGridApplier.applySingleImage(target)
+                    if (ok) finishApplyUi(target, fromRandom = true, grid = false)
+                    else _state.update {
+                        it.copy(errorMessage = "已关闭宫格，但未能切换单图（文件夹可能为空）")
+                    }
+                }
+                ImageGrid.MODE_AUTO, ImageGrid.MODE_MANUAL -> {
+                    val ok = imageGridApplier.tryApplyFromPicker(
+                        target = target,
+                        preferManual = normalized == ImageGrid.MODE_MANUAL,
+                        folderUriHint = null
+                    )
+                    if (ok) finishApplyUi(target, fromRandom = false, grid = true)
+                    else _state.update {
+                        it.copy(errorMessage = "宫格应用失败：请确认图片文件夹有内容")
+                    }
+                }
+            }
+        }
     }
 
-    fun setImageGridSize(target: WallpaperTarget, size: Int) {
-        viewModelScope.launch { prefs.setImageGridSize(target, size) }
+    fun setImageGridSize(target: WallpaperTarget, size: Int, applyNow: Boolean = true) {
+        viewModelScope.launch {
+            val normalized = ImageGrid.normalizeSize(size)
+            prefs.setImageGridSize(target, normalized)
+            val need = ImageGrid.cellCount(normalized)
+            val cells = prefs.imageGridCellUris(target).first()
+            if (cells.size > need) {
+                prefs.setImageGridCellUris(target, cells.take(need))
+            }
+            if (!applyNow) return@launch
+            val mode = ImageGrid.normalizeMode(prefs.imageGridMode(target).first())
+            if (!ImageGrid.isEnabled(mode)) return@launch
+            val ok = imageGridApplier.tryApplyFromPicker(
+                target = target,
+                preferManual = mode == ImageGrid.MODE_MANUAL,
+                folderUriHint = null
+            )
+            if (ok) finishApplyUi(target, fromRandom = false, grid = true)
+            else _state.update {
+                it.copy(errorMessage = "宫格应用失败：请确认图片文件夹有内容")
+            }
+        }
+    }
+
+    /** Picker: select 手动 — draft only; rotation stays on persisted auto until confirm. */
+    fun beginImageGridManualDraft(target: WallpaperTarget) {
+        if (target == WallpaperTarget.BOTH) return
+        setDraftManual(target, true)
+    }
+
+    /** Picker: select 自动随机 — persist auto, clear draft, apply once. */
+    fun setImageGridFillAuto(target: WallpaperTarget) {
+        if (target == WallpaperTarget.BOTH) return
+        setImageGridMode(target, ImageGrid.MODE_AUTO, applyNow = true)
+    }
+
+    /** Picker: 确认设置 — persist manual + apply selected cells (fill gaps randomly). */
+    fun confirmImageGridManual(target: WallpaperTarget) {
+        if (target == WallpaperTarget.BOTH) return
+        viewModelScope.launch {
+            setDraftManual(target, false)
+            prefs.setImageGridMode(target, ImageGrid.MODE_MANUAL)
+            // Align picker target with the screen being confirmed.
+            if (_state.value.target != target) {
+                _state.update { it.copy(target = target) }
+            }
+            applyImageGridFromPicker(
+                preferManual = true,
+                fromRandom = false
+            )
+        }
     }
 
     private fun shouldUseImageGrid(target: WallpaperTarget, state: WallpaperUiState): Boolean =

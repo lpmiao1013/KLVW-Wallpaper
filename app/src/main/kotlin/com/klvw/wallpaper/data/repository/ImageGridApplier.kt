@@ -57,6 +57,21 @@ class ImageGridApplier @Inject constructor(
         return apply(screen, preferManual = false)
     }
 
+    /**
+     * After turning grid off: apply one image from the scheme-resolved IMAGE folder.
+     * Does not change grid prefs.
+     */
+    suspend fun applySingleImage(target: WallpaperTarget): Boolean {
+        val screen = screenOf(target) ?: return false
+        val folderUri = scheduleManager.resolveFolderUri(screen, FolderType.IMAGE) ?: return false
+        val items = folderRepository.getItemsFromFolder(folderUri, FolderType.IMAGE)
+        if (items.isEmpty()) return false
+        val item = shuffleHistoryManager.pickNext(items, folderUri, FolderType.IMAGE)
+            ?: items.random()
+        wallpaperRepository.setWallpaper(item, screen)
+        return true
+    }
+
     /** Re-apply a history grid group; missing cells are random-filled from [folderUri]. */
     suspend fun applyHistoryGroup(
         target: WallpaperTarget,
@@ -208,10 +223,16 @@ class ImageGridApplier @Inject constructor(
             val uri = manualUris.getOrNull(i)
             val fromManual = uri?.let { byUri[it] }
                 ?: uri?.let {
+                    val raw = it.substringAfterLast('/').substringAfterLast(':')
+                    val name = try {
+                        Uri.decode(raw)
+                    } catch (_: Exception) {
+                        raw
+                    }
                     WallpaperItem(
                         uri = Uri.parse(it),
                         type = FolderType.IMAGE,
-                        displayName = it.substringAfterLast('/'),
+                        displayName = name,
                         folderUri = folderUri
                     )
                 }
