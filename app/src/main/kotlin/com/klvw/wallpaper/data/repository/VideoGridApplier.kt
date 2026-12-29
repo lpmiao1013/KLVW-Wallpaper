@@ -150,8 +150,7 @@ class VideoGridApplier @Inject constructor(
         size: Int
     ): Boolean {
         val cellUriStrs = cellItems.map { it.uri.toString() }
-        prefs.setVideoGridCellUris(target, cellUriStrs)
-
+        // Cells + lead URI written atomically inside setWallpaper (avoids double engine rebuild).
         val lead = cellItems.first()
         val need = cellUriStrs.size
         val item = WallpaperItem(
