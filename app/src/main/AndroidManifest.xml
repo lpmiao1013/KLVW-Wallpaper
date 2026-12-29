@@ -285,7 +285,7 @@
             android:name=".tile.PresetTileService"
             android:exported="true"
             android:label="@string/preset_tile_label_1"
-            android:icon="@drawable/ic_qs_preset"
+            android:icon="@drawable/ic_qs_preset_1"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
@@ -298,7 +298,7 @@
             android:name=".tile.Preset2TileService"
             android:exported="true"
             android:label="@string/preset_tile_label_2"
-            android:icon="@drawable/ic_qs_preset"
+            android:icon="@drawable/ic_qs_preset_2"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
@@ -311,7 +311,7 @@
             android:name=".tile.Preset3TileService"
             android:exported="true"
             android:label="@string/preset_tile_label_3"
-            android:icon="@drawable/ic_qs_preset"
+            android:icon="@drawable/ic_qs_preset_3"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
