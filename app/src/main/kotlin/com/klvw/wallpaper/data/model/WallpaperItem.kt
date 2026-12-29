@@ -10,7 +10,10 @@ data class WallpaperItem(
     val displayName: String,
     val folderUri: String,
     val lastModified: Long = 0L,
-    /** Source cell URIs when this item is an image-grid collage; empty otherwise. */
+    /**
+     * Source cell URIs when this item is a media grid (image collage or video multi-cell).
+     * Empty for normal single wallpaper.
+     */
     val gridCellUris: List<String> = emptyList(),
     /** Grid size (4/6/8) when [gridCellUris] is non-empty. */
     val gridSize: Int = 0

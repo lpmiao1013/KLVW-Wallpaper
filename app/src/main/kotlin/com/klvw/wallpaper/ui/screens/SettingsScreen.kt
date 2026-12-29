@@ -346,6 +346,9 @@ private fun BasicsSettingsScreen(
         SettingsSection(title = "图片宫格") {
             ImageGridSettingsSection(viewModel = viewModel)
         }
+        SettingsSection(title = "视频宫格") {
+            VideoGridSettingsSection(viewModel = viewModel)
+        }
         SettingsSection(title = "视频播放") {
             SettingToggle(
                 icon = Icons.Default.PlayArrow,
@@ -1792,7 +1795,7 @@ private fun ImageGridSettingsSection(viewModel: WallpaperViewModel) {
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-        ImageGridScreenRow(
+        MediaGridScreenRow(
             title = "桌面宫格",
             mode = state.homeImageGridMode,
             size = state.homeImageGridSize,
@@ -1800,7 +1803,7 @@ private fun ImageGridSettingsSection(viewModel: WallpaperViewModel) {
             onSize = { viewModel.setImageGridSize(WallpaperTarget.HOME, it) }
         )
         HorizontalDivider(thickness = 0.5.dp)
-        ImageGridScreenRow(
+        MediaGridScreenRow(
             title = "锁屏宫格",
             mode = state.lockImageGridMode,
             size = state.lockImageGridSize,
@@ -1811,7 +1814,41 @@ private fun ImageGridSettingsSection(viewModel: WallpaperViewModel) {
 }
 
 @Composable
-private fun ImageGridScreenRow(
+private fun VideoGridSettingsSection(viewModel: WallpaperViewModel) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f))
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Text(
+            "桌面 / 锁屏各自开关。开启后，对该屏视频文件夹做 N 格同屏播放（后续步骤接入引擎）。当前仅保存开关与格数，暂不改变实际壁纸。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        MediaGridScreenRow(
+            title = "桌面视频宫格",
+            mode = state.homeVideoGridMode,
+            size = state.homeVideoGridSize,
+            onMode = { viewModel.setVideoGridMode(WallpaperTarget.HOME, it) },
+            onSize = { viewModel.setVideoGridSize(WallpaperTarget.HOME, it) }
+        )
+        HorizontalDivider(thickness = 0.5.dp)
+        MediaGridScreenRow(
+            title = "锁屏视频宫格",
+            mode = state.lockVideoGridMode,
+            size = state.lockVideoGridSize,
+            onMode = { viewModel.setVideoGridMode(WallpaperTarget.LOCK, it) },
+            onSize = { viewModel.setVideoGridSize(WallpaperTarget.LOCK, it) }
+        )
+    }
+}
+
+@Composable
+private fun MediaGridScreenRow(
     title: String,
     mode: String,
     size: Int,

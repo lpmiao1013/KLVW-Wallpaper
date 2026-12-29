@@ -3,7 +3,8 @@ package com.klvw.wallpaper.data.model
 import android.net.Uri
 
 /**
- * Image-only wallpaper grid (collage) display mode.
+ * Shared wallpaper-grid helpers (mode / size / layout / labels).
+ * Used by both image collage and video multi-cell playback.
  * Not a scheme priority layer — applies to the folder already resolved by scheme.
  */
 object ImageGrid {

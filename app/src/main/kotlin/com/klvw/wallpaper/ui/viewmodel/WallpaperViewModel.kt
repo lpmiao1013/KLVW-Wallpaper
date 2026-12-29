@@ -131,6 +131,13 @@ data class WallpaperUiState(
      */
     val homeImageGridDraftManual: Boolean = false,
     val lockImageGridDraftManual: Boolean = false,
+    /** Video grid: off | auto | manual (per screen). Engine multi-cell; step1 persist only. */
+    val homeVideoGridMode: String = ImageGrid.MODE_OFF,
+    val lockVideoGridMode: String = ImageGrid.MODE_OFF,
+    val homeVideoGridSize: Int = 4,
+    val lockVideoGridSize: Int = 4,
+    val homeVideoGridCellUris: List<String> = emptyList(),
+    val lockVideoGridCellUris: List<String> = emptyList(),
     /**
      * When non-null, UI should confirm: setting this single image will disable
      * image-grid on the affected screen(s).
@@ -291,6 +298,34 @@ class WallpaperViewModel @Inject constructor(
             }.collect { (home, lock) ->
                 _state.update {
                     it.copy(homeImageGridCellUris = home, lockImageGridCellUris = lock)
+                }
+            }
+        }
+        viewModelScope.launch {
+            combine(
+                prefs.homeVideoGridMode,
+                prefs.lockVideoGridMode,
+                prefs.homeVideoGridSize,
+                prefs.lockVideoGridSize
+            ) { homeMode, lockMode, homeSize, lockSize ->
+                arrayOf(homeMode, lockMode, homeSize, lockSize)
+            }.collect { packed ->
+                _state.update {
+                    it.copy(
+                        homeVideoGridMode = packed[0] as String,
+                        lockVideoGridMode = packed[1] as String,
+                        homeVideoGridSize = packed[2] as Int,
+                        lockVideoGridSize = packed[3] as Int
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
+            combine(prefs.homeVideoGridCellUris, prefs.lockVideoGridCellUris) { home, lock ->
+                home to lock
+            }.collect { (home, lock) ->
+                _state.update {
+                    it.copy(homeVideoGridCellUris = home, lockVideoGridCellUris = lock)
                 }
             }
         }
@@ -945,6 +980,29 @@ class WallpaperViewModel @Inject constructor(
             if (ok) finishApplyUi(target, fromRandom = false, grid = true)
             else _state.update {
                 it.copy(errorMessage = "宫格应用失败：请确认图片文件夹有内容")
+            }
+        }
+    }
+
+    /**
+     * Video grid mode (step1: persist only — no engine apply yet).
+     * Enabling writes [ImageGrid.MODE_AUTO]; disabling writes off.
+     */
+    fun setVideoGridMode(target: WallpaperTarget, mode: String) {
+        viewModelScope.launch {
+            prefs.setVideoGridMode(target, ImageGrid.normalizeMode(mode))
+        }
+    }
+
+    /** Video grid size (step1: persist only; trims stored cells when shrinking). */
+    fun setVideoGridSize(target: WallpaperTarget, size: Int) {
+        viewModelScope.launch {
+            val normalized = ImageGrid.normalizeSize(size)
+            prefs.setVideoGridSize(target, normalized)
+            val need = ImageGrid.cellCount(normalized)
+            val cells = prefs.videoGridCellUris(target).first()
+            if (cells.size > need) {
+                prefs.setVideoGridCellUris(target, cells.take(need))
             }
         }
     }

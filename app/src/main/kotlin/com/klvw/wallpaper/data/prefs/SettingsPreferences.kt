@@ -175,6 +175,13 @@ class SettingsPreferences @Inject constructor(
         /** JSON string array of cell content URIs (manual / last applied). */
         val HOME_IMAGE_GRID_CELL_URIS = stringPreferencesKey("home_image_grid_cell_uris")
         val LOCK_IMAGE_GRID_CELL_URIS = stringPreferencesKey("lock_image_grid_cell_uris")
+        // Video grid (engine multi-cell) — per screen; not a scheme layer.
+        val HOME_VIDEO_GRID_MODE = stringPreferencesKey("home_video_grid_mode")
+        val LOCK_VIDEO_GRID_MODE = stringPreferencesKey("lock_video_grid_mode")
+        val HOME_VIDEO_GRID_SIZE = intPreferencesKey("home_video_grid_size")
+        val LOCK_VIDEO_GRID_SIZE = intPreferencesKey("lock_video_grid_size")
+        val HOME_VIDEO_GRID_CELL_URIS = stringPreferencesKey("home_video_grid_cell_uris")
+        val LOCK_VIDEO_GRID_CELL_URIS = stringPreferencesKey("lock_video_grid_cell_uris")
     }
 
     // Raw flows — distinctUntilChanged so writes to unrelated keys don't trigger re-emission
@@ -350,6 +357,24 @@ class SettingsPreferences @Inject constructor(
     val lockImageGridCellUris: Flow<List<String>> = context.dataStore.data
         .map { parseUriList(it[Keys.LOCK_IMAGE_GRID_CELL_URIS]) }
         .distinctUntilChanged()
+    val homeVideoGridMode: Flow<String> = context.dataStore.data
+        .map { ImageGrid.normalizeMode(it[Keys.HOME_VIDEO_GRID_MODE]) }
+        .distinctUntilChanged()
+    val lockVideoGridMode: Flow<String> = context.dataStore.data
+        .map { ImageGrid.normalizeMode(it[Keys.LOCK_VIDEO_GRID_MODE]) }
+        .distinctUntilChanged()
+    val homeVideoGridSize: Flow<Int> = context.dataStore.data
+        .map { ImageGrid.normalizeSize(it[Keys.HOME_VIDEO_GRID_SIZE] ?: 4) }
+        .distinctUntilChanged()
+    val lockVideoGridSize: Flow<Int> = context.dataStore.data
+        .map { ImageGrid.normalizeSize(it[Keys.LOCK_VIDEO_GRID_SIZE] ?: 4) }
+        .distinctUntilChanged()
+    val homeVideoGridCellUris: Flow<List<String>> = context.dataStore.data
+        .map { parseUriList(it[Keys.HOME_VIDEO_GRID_CELL_URIS]) }
+        .distinctUntilChanged()
+    val lockVideoGridCellUris: Flow<List<String>> = context.dataStore.data
+        .map { parseUriList(it[Keys.LOCK_VIDEO_GRID_CELL_URIS]) }
+        .distinctUntilChanged()
 
     fun imageGridMode(target: WallpaperTarget): Flow<String> = when (target) {
         WallpaperTarget.LOCK -> lockImageGridMode
@@ -364,6 +389,21 @@ class SettingsPreferences @Inject constructor(
     fun imageGridCellUris(target: WallpaperTarget): Flow<List<String>> = when (target) {
         WallpaperTarget.LOCK -> lockImageGridCellUris
         else -> homeImageGridCellUris
+    }
+
+    fun videoGridMode(target: WallpaperTarget): Flow<String> = when (target) {
+        WallpaperTarget.LOCK -> lockVideoGridMode
+        else -> homeVideoGridMode
+    }
+
+    fun videoGridSize(target: WallpaperTarget): Flow<Int> = when (target) {
+        WallpaperTarget.LOCK -> lockVideoGridSize
+        else -> homeVideoGridSize
+    }
+
+    fun videoGridCellUris(target: WallpaperTarget): Flow<List<String>> = when (target) {
+        WallpaperTarget.LOCK -> lockVideoGridCellUris
+        else -> homeVideoGridCellUris
     }
     /** Screen-level unlock rotate (follows current media type). Legacy image|video OR-migrated. */
     val displayControlHome: Flow<Boolean> = context.dataStore.data.map { p ->
@@ -739,6 +779,52 @@ class SettingsPreferences @Inject constructor(
             if (target == WallpaperTarget.BOTH) {
                 if (json.isNullOrBlank()) it.remove(Keys.LOCK_IMAGE_GRID_CELL_URIS)
                 else it[Keys.LOCK_IMAGE_GRID_CELL_URIS] = json
+            }
+        }
+    }
+
+    suspend fun setVideoGridMode(target: WallpaperTarget, mode: String) {
+        val normalized = ImageGrid.normalizeMode(mode)
+        context.dataStore.edit {
+            when (target) {
+                WallpaperTarget.LOCK -> it[Keys.LOCK_VIDEO_GRID_MODE] = normalized
+                WallpaperTarget.HOME, WallpaperTarget.BOTH -> it[Keys.HOME_VIDEO_GRID_MODE] = normalized
+            }
+            if (target == WallpaperTarget.BOTH) {
+                it[Keys.LOCK_VIDEO_GRID_MODE] = normalized
+            }
+        }
+    }
+
+    suspend fun setVideoGridSize(target: WallpaperTarget, size: Int) {
+        val normalized = ImageGrid.normalizeSize(size)
+        context.dataStore.edit {
+            when (target) {
+                WallpaperTarget.LOCK -> it[Keys.LOCK_VIDEO_GRID_SIZE] = normalized
+                WallpaperTarget.HOME, WallpaperTarget.BOTH -> it[Keys.HOME_VIDEO_GRID_SIZE] = normalized
+            }
+            if (target == WallpaperTarget.BOTH) {
+                it[Keys.LOCK_VIDEO_GRID_SIZE] = normalized
+            }
+        }
+    }
+
+    suspend fun setVideoGridCellUris(target: WallpaperTarget, uris: List<String>) {
+        val json = encodeUriList(uris)
+        context.dataStore.edit {
+            when (target) {
+                WallpaperTarget.LOCK -> {
+                    if (json.isNullOrBlank()) it.remove(Keys.LOCK_VIDEO_GRID_CELL_URIS)
+                    else it[Keys.LOCK_VIDEO_GRID_CELL_URIS] = json
+                }
+                WallpaperTarget.HOME, WallpaperTarget.BOTH -> {
+                    if (json.isNullOrBlank()) it.remove(Keys.HOME_VIDEO_GRID_CELL_URIS)
+                    else it[Keys.HOME_VIDEO_GRID_CELL_URIS] = json
+                }
+            }
+            if (target == WallpaperTarget.BOTH) {
+                if (json.isNullOrBlank()) it.remove(Keys.LOCK_VIDEO_GRID_CELL_URIS)
+                else it[Keys.LOCK_VIDEO_GRID_CELL_URIS] = json
             }
         }
     }
