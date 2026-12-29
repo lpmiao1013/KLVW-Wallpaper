@@ -24,6 +24,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import com.klvw.wallpaper.data.model.VideoSharpnessMode
 import com.klvw.wallpaper.data.model.WallpaperScaleMode
 import com.klvw.wallpaper.data.prefs.MediaDisplayOverrideStore
@@ -354,13 +355,23 @@ class VideoRenderer(
         player = exo
     }
 
-    private fun buildPlayer(uri: Uri, startPositionMs: Long = 0L): ExoPlayer =
-        ExoPlayer.Builder(context).build().apply {
-            // Same-URI resume: start at last remembered position (0 = beginning).
-            setMediaItem(MediaItem.fromUri(uri), startPositionMs.coerceAtLeast(0L))
-            repeatMode = if (playOnce) Player.REPEAT_MODE_OFF else Player.REPEAT_MODE_ONE
-            volume = 0f
+    private fun buildPlayer(uri: Uri, startPositionMs: Long = 0L): ExoPlayer {
+        // Wallpaper needs pixels only — skip audio decoder entirely (mute alone still may open it).
+        val selector = DefaultTrackSelector(context).apply {
+            parameters = buildUponParameters()
+                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
+                .build()
         }
+        return ExoPlayer.Builder(context)
+            .setTrackSelector(selector)
+            .build()
+            .apply {
+                // Same-URI resume: start at last remembered position (0 = beginning).
+                setMediaItem(MediaItem.fromUri(uri), startPositionMs.coerceAtLeast(0L))
+                repeatMode = if (playOnce) Player.REPEAT_MODE_OFF else Player.REPEAT_MODE_ONE
+                volume = 0f
+            }
+    }
 
     private fun persistCurrentPosition(
         uriKey: String? = currentUri?.toString(),
