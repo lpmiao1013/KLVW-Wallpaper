@@ -106,36 +106,16 @@ class ImageGridApplier @Inject constructor(
         manualUris: List<String>? = null,
         folderUriHint: String? = null
     ): Boolean {
-        when (target) {
-            WallpaperTarget.BOTH -> {
-                val homeOk = if (isEnabled(WallpaperTarget.HOME)) {
-                    apply(
-                        WallpaperTarget.HOME,
-                        preferManual = preferManual,
-                        manualUris = manualUris,
-                        folderUriHint = folderUriHint
-                    )
-                } else false
-                val lockOk = if (isEnabled(WallpaperTarget.LOCK)) {
-                    apply(
-                        WallpaperTarget.LOCK,
-                        preferManual = preferManual,
-                        manualUris = manualUris,
-                        folderUriHint = folderUriHint
-                    )
-                } else false
-                return homeOk || lockOk
-            }
-            WallpaperTarget.HOME, WallpaperTarget.LOCK -> {
-                if (!isEnabled(target)) return false
-                return apply(
-                    target,
-                    preferManual = preferManual,
-                    manualUris = manualUris,
-                    folderUriHint = folderUriHint
-                )
-            }
+        val screens = when (target) {
+            WallpaperTarget.BOTH -> listOf(WallpaperTarget.HOME, WallpaperTarget.LOCK)
+            WallpaperTarget.HOME, WallpaperTarget.LOCK -> listOf(target)
         }
+        var any = false
+        for (screen in screens) {
+            if (!isEnabled(screen)) continue
+            if (apply(screen, preferManual, manualUris, folderUriHint)) any = true
+        }
+        return any
     }
 
     private suspend fun apply(
@@ -223,16 +203,10 @@ class ImageGridApplier @Inject constructor(
             val uri = manualUris.getOrNull(i)
             val fromManual = uri?.let { byUri[it] }
                 ?: uri?.let {
-                    val raw = it.substringAfterLast('/').substringAfterLast(':')
-                    val name = try {
-                        Uri.decode(raw)
-                    } catch (_: Exception) {
-                        raw
-                    }
                     WallpaperItem(
                         uri = Uri.parse(it),
                         type = FolderType.IMAGE,
-                        displayName = name,
+                        displayName = ImageGrid.decodeFileLabel(it),
                         folderUri = folderUri
                     )
                 }

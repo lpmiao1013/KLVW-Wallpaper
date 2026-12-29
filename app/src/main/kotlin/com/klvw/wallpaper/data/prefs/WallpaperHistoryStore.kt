@@ -63,16 +63,10 @@ data class WallpaperHistoryEntry(
     fun cellAsWallpaperItem(index: Int): WallpaperItem? {
         val uri = cellUris.getOrNull(index)?.takeIf { it.isNotBlank() } ?: return null
         return try {
-            val rawName = uri.substringAfterLast('/').substringAfterLast(':')
-            val decoded = try {
-                android.net.Uri.decode(rawName)
-            } catch (_: Exception) {
-                rawName
-            }
             WallpaperItem(
                 uri = android.net.Uri.parse(uri),
                 type = FolderType.IMAGE,
-                displayName = decoded.ifBlank { "格${index + 1}" },
+                displayName = ImageGrid.decodeFileLabel(uri, fallback = "格${index + 1}"),
                 folderUri = folderUri
             )
         } catch (_: Exception) {
@@ -197,12 +191,7 @@ class WallpaperHistoryStore @Inject constructor(
 
     private fun folderLabelOf(folderUri: String): String {
         if (folderUri.isBlank()) return "未知文件夹"
-        return try {
-            android.net.Uri.decode(folderUri.substringAfterLast('/').substringAfterLast(':'))
-                .ifBlank { "文件夹" }
-        } catch (_: Exception) {
-            "文件夹"
-        }
+        return ImageGrid.decodeFileLabel(folderUri, fallback = "文件夹")
     }
 
     private fun parse(json: String): List<WallpaperHistoryEntry> {

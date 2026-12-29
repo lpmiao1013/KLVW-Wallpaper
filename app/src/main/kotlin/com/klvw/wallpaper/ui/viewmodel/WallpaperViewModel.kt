@@ -852,7 +852,7 @@ class WallpaperViewModel @Inject constructor(
     }
 
     /** True while picking cells (draft or confirmed manual). */
-    fun isImageGridManualSelecting(target: WallpaperTarget, state: WallpaperUiState = _state.value): Boolean =
+    private fun isImageGridManualSelecting(target: WallpaperTarget, state: WallpaperUiState): Boolean =
         isImageGridDraftManual(target, state) ||
             gridModeFor(target, state) == ImageGrid.MODE_MANUAL
 
@@ -896,17 +896,13 @@ class WallpaperViewModel @Inject constructor(
         viewModelScope.launch { prefs.setImageGridCellUris(target, current) }
     }
 
-    /**
-     * Basics settings / explicit mode write.
-     * [applyNow]: enable→compose group; disable→single image; size handled separately.
-     */
-    fun setImageGridMode(target: WallpaperTarget, mode: String, applyNow: Boolean = true) {
+    /** Basics settings / picker auto: persist mode then apply (off→single; on→compose). */
+    fun setImageGridMode(target: WallpaperTarget, mode: String) {
         viewModelScope.launch {
             val normalized = ImageGrid.normalizeMode(mode)
             // Draft is picker-only; settings never leaves a hanging draft.
             setDraftManual(target, false)
             prefs.setImageGridMode(target, normalized)
-            if (!applyNow) return@launch
             when (normalized) {
                 ImageGrid.MODE_OFF -> {
                     val ok = imageGridApplier.applySingleImage(target)
@@ -930,7 +926,7 @@ class WallpaperViewModel @Inject constructor(
         }
     }
 
-    fun setImageGridSize(target: WallpaperTarget, size: Int, applyNow: Boolean = true) {
+    fun setImageGridSize(target: WallpaperTarget, size: Int) {
         viewModelScope.launch {
             val normalized = ImageGrid.normalizeSize(size)
             prefs.setImageGridSize(target, normalized)
@@ -939,7 +935,6 @@ class WallpaperViewModel @Inject constructor(
             if (cells.size > need) {
                 prefs.setImageGridCellUris(target, cells.take(need))
             }
-            if (!applyNow) return@launch
             val mode = ImageGrid.normalizeMode(prefs.imageGridMode(target).first())
             if (!ImageGrid.isEnabled(mode)) return@launch
             val ok = imageGridApplier.tryApplyFromPicker(
@@ -963,7 +958,7 @@ class WallpaperViewModel @Inject constructor(
     /** Picker: select 自动随机 — persist auto, clear draft, apply once. */
     fun setImageGridFillAuto(target: WallpaperTarget) {
         if (target == WallpaperTarget.BOTH) return
-        setImageGridMode(target, ImageGrid.MODE_AUTO, applyNow = true)
+        setImageGridMode(target, ImageGrid.MODE_AUTO)
     }
 
     /** Picker: 确认设置 — persist manual + apply selected cells (fill gaps randomly). */

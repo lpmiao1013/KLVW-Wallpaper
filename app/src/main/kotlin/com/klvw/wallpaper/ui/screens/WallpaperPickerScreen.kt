@@ -568,25 +568,32 @@ fun WallpaperPickerScreen(viewModel: WallpaperViewModel) {
         )
     }
 
-    state.pendingDisableGridForSingle?.let { pending ->
-        AlertDialog(
-            onDismissRequest = { viewModel.cancelDisableGridForSingle() },
-            title = { Text("关闭宫格并设为单张？") },
-            text = {
-                Text("当前目标屏已开启图片宫格。设为单张壁纸将关闭对应屏的宫格功能，并按普通单图流程应用。")
-            },
-            confirmButton = {
-                TextButton(onClick = { viewModel.confirmDisableGridAndSetSingle() }) {
-                    Text("确认")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { viewModel.cancelDisableGridForSingle() }) {
-                    Text("取消")
-                }
-            }
+    if (state.pendingDisableGridForSingle != null) {
+        DisableGridForSingleConfirmDialog(
+            onConfirm = { viewModel.confirmDisableGridAndSetSingle() },
+            onDismiss = { viewModel.cancelDisableGridForSingle() }
         )
     }
+}
+
+@Composable
+internal fun DisableGridForSingleConfirmDialog(
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("关闭宫格并设为单张？") },
+        text = {
+            Text("当前目标屏已开启图片宫格。设为单张壁纸将关闭对应屏的宫格功能，并按普通单图流程应用。")
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm) { Text("确认") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        }
+    )
 }
 
 @OptIn(ExperimentalFoundationApi::class)

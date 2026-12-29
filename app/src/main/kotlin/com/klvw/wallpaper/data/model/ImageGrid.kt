@@ -1,5 +1,7 @@
 package com.klvw.wallpaper.data.model
 
+import android.net.Uri
+
 /**
  * Image-only wallpaper grid (collage) display mode.
  * Not a scheme priority layer — applies to the folder already resolved by scheme.
@@ -8,8 +10,6 @@ object ImageGrid {
     const val MODE_OFF = "off"
     const val MODE_AUTO = "auto"
     const val MODE_MANUAL = "manual"
-
-    val SIZES = intArrayOf(4, 6, 8)
 
     fun normalizeSize(size: Int): Int = when (size) {
         6, 8 -> size
@@ -34,5 +34,16 @@ object ImageGrid {
     fun cellCount(size: Int): Int {
         val (c, r) = colsRows(size)
         return c * r
+    }
+
+    /** Last path segment of a content/file URI, percent-decoded for UI labels. */
+    fun decodeFileLabel(uriString: String, fallback: String = "未命名"): String {
+        val raw = uriString.substringAfterLast('/').substringAfterLast(':')
+        val decoded = try {
+            Uri.decode(raw)
+        } catch (_: Exception) {
+            raw
+        }
+        return decoded.ifBlank { fallback }
     }
 }

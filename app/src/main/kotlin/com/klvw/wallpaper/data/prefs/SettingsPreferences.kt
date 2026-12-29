@@ -9,6 +9,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import com.klvw.wallpaper.data.model.FolderType
+import com.klvw.wallpaper.data.model.ImageGrid
 import com.klvw.wallpaper.data.model.WallpaperTarget
 import com.klvw.wallpaper.preset.PresetSlotConfig
 import kotlinx.coroutines.flow.Flow
@@ -332,16 +333,16 @@ class SettingsPreferences @Inject constructor(
         .distinctUntilChanged()
     /** Image grid mode for home: off | auto | manual. */
     val homeImageGridMode: Flow<String> = context.dataStore.data
-        .map { com.klvw.wallpaper.data.model.ImageGrid.normalizeMode(it[Keys.HOME_IMAGE_GRID_MODE]) }
+        .map { ImageGrid.normalizeMode(it[Keys.HOME_IMAGE_GRID_MODE]) }
         .distinctUntilChanged()
     val lockImageGridMode: Flow<String> = context.dataStore.data
-        .map { com.klvw.wallpaper.data.model.ImageGrid.normalizeMode(it[Keys.LOCK_IMAGE_GRID_MODE]) }
+        .map { ImageGrid.normalizeMode(it[Keys.LOCK_IMAGE_GRID_MODE]) }
         .distinctUntilChanged()
     val homeImageGridSize: Flow<Int> = context.dataStore.data
-        .map { com.klvw.wallpaper.data.model.ImageGrid.normalizeSize(it[Keys.HOME_IMAGE_GRID_SIZE] ?: 4) }
+        .map { ImageGrid.normalizeSize(it[Keys.HOME_IMAGE_GRID_SIZE] ?: 4) }
         .distinctUntilChanged()
     val lockImageGridSize: Flow<Int> = context.dataStore.data
-        .map { com.klvw.wallpaper.data.model.ImageGrid.normalizeSize(it[Keys.LOCK_IMAGE_GRID_SIZE] ?: 4) }
+        .map { ImageGrid.normalizeSize(it[Keys.LOCK_IMAGE_GRID_SIZE] ?: 4) }
         .distinctUntilChanged()
     val homeImageGridCellUris: Flow<List<String>> = context.dataStore.data
         .map { parseUriList(it[Keys.HOME_IMAGE_GRID_CELL_URIS]) }
@@ -697,7 +698,7 @@ class SettingsPreferences @Inject constructor(
     }
 
     suspend fun setImageGridMode(target: WallpaperTarget, mode: String) {
-        val normalized = com.klvw.wallpaper.data.model.ImageGrid.normalizeMode(mode)
+        val normalized = ImageGrid.normalizeMode(mode)
         context.dataStore.edit {
             when (target) {
                 WallpaperTarget.LOCK -> it[Keys.LOCK_IMAGE_GRID_MODE] = normalized
@@ -710,7 +711,7 @@ class SettingsPreferences @Inject constructor(
     }
 
     suspend fun setImageGridSize(target: WallpaperTarget, size: Int) {
-        val normalized = com.klvw.wallpaper.data.model.ImageGrid.normalizeSize(size)
+        val normalized = ImageGrid.normalizeSize(size)
         context.dataStore.edit {
             when (target) {
                 WallpaperTarget.LOCK -> it[Keys.LOCK_IMAGE_GRID_SIZE] = normalized
