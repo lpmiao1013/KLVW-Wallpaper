@@ -9,5 +9,9 @@ data class WallpaperItem(
     val type: FolderType,
     val displayName: String,
     val folderUri: String,
-    val lastModified: Long = 0L
+    val lastModified: Long = 0L,
+    /** Source cell URIs when this item is an image-grid collage; empty otherwise. */
+    val gridCellUris: List<String> = emptyList(),
+    /** Grid size (4/6/8) when [gridCellUris] is non-empty. */
+    val gridSize: Int = 0
 )

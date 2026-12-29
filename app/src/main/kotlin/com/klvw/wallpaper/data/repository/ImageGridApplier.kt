@@ -37,13 +37,47 @@ class ImageGridApplier @Inject constructor(
     }
 
     /**
-     * Advance / timer / unlock path: always pick a fresh auto group when grid is on.
-     * @return true if grid was applied (caller should skip single pickNext).
+     * Advance path when image grid is on.
+     * - [fromDoubleTap]=false (timer/unlock/立即更换): **manual = fixed group → suppress**
+     *   (return true so caller skips single pickNext); auto → pick a new group.
+     * - [fromDoubleTap]=true: manual flips to auto then picks a new group; auto picks new group.
+     * @return true if caller should skip single-item advance (applied or suppressed).
      */
-    suspend fun tryAdvance(target: WallpaperTarget): Boolean {
+    suspend fun tryAdvance(target: WallpaperTarget, fromDoubleTap: Boolean = false): Boolean {
         val screen = screenOf(target) ?: return false
-        if (!isEnabled(screen)) return false
+        val mode = ImageGrid.normalizeMode(prefs.imageGridMode(screen).first())
+        if (mode == ImageGrid.MODE_OFF) return false
+        if (mode == ImageGrid.MODE_MANUAL && !fromDoubleTap) {
+            // Fixed manual group: timer / unlock must not rotate.
+            return true
+        }
+        if (mode == ImageGrid.MODE_MANUAL && fromDoubleTap) {
+            prefs.setImageGridMode(screen, ImageGrid.MODE_AUTO)
+        }
         return apply(screen, preferManual = false)
+    }
+
+    /** Re-apply a history grid group; missing cells are random-filled from [folderUri]. */
+    suspend fun applyHistoryGroup(
+        target: WallpaperTarget,
+        folderUri: String,
+        cellUris: List<String>,
+        gridSize: Int
+    ): Boolean {
+        val screen = screenOf(target) ?: return false
+        val size = ImageGrid.normalizeSize(gridSize)
+        val need = ImageGrid.cellCount(size)
+        if (need <= 0 || folderUri.isBlank()) return false
+        val items = folderRepository.getItemsFromFolder(folderUri, FolderType.IMAGE)
+        if (items.isEmpty()) return false
+        val cells = buildCellsFromManual(
+            cellUris.filter { it.isNotBlank() },
+            items,
+            folderUri,
+            need
+        )
+        if (cells.isEmpty()) return false
+        return composeAndSet(screen, folderUri, cells, size)
     }
 
     /**
@@ -118,6 +152,15 @@ class ImageGridApplier @Inject constructor(
         }
         if (cellItems.isEmpty()) return false
 
+        return composeAndSet(target, folderUri, cellItems, size)
+    }
+
+    private suspend fun composeAndSet(
+        target: WallpaperTarget,
+        folderUri: String,
+        cellItems: List<WallpaperItem>,
+        size: Int
+    ): Boolean {
         val cellUriStrs = cellItems.map { it.uri.toString() }
         prefs.setImageGridCellUris(target, cellUriStrs)
 
@@ -140,11 +183,14 @@ class ImageGridApplier @Inject constructor(
         mediaDisplayOverrides.setScaleMode(collageKey, "stretch")
         mediaDisplayOverrides.setRotateMode(collageKey, MediaDisplayOverrideStore.ROTATE_OFF)
 
+        val need = cellUriStrs.size
         val item = WallpaperItem(
             uri = collageUri,
             type = FolderType.IMAGE,
             displayName = "图片宫格(${need}格)",
-            folderUri = folderUri
+            folderUri = folderUri,
+            gridCellUris = cellUriStrs,
+            gridSize = size
         )
         wallpaperRepository.setWallpaper(item, target)
         return true

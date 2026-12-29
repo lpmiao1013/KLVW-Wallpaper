@@ -124,6 +124,11 @@ data class WallpaperUiState(
     val lockImageGridSize: Int = 4,
     val homeImageGridCellUris: List<String> = emptyList(),
     val lockImageGridCellUris: List<String> = emptyList(),
+    /**
+     * When non-null, UI should confirm: setting this single image will disable
+     * image-grid on the affected screen(s).
+     */
+    val pendingDisableGridForSingle: WallpaperItem? = null,
 )
 
 @HiltViewModel
@@ -684,9 +689,97 @@ class WallpaperViewModel @Inject constructor(
         viewModelScope.launch { applyWallpaperItem(item, fromRandom = false) }
     }
 
-    /** Set wallpaper from an explicit item (e.g. history preview). */
+    /**
+     * Set wallpaper from an explicit item (preview / history).
+     * If image grid is on for the target screen(s), asks UI to confirm disabling grid first.
+     */
     fun setWallpaperItem(item: WallpaperItem) {
+        val state = _state.value
+        if (item.type == FolderType.IMAGE &&
+            shouldUseImageGrid(state.target, state) &&
+            item.gridCellUris.isEmpty()
+        ) {
+            _state.update { it.copy(pendingDisableGridForSingle = item) }
+            return
+        }
         viewModelScope.launch { applyWallpaperItem(item, fromRandom = false) }
+    }
+
+    fun cancelDisableGridForSingle() {
+        _state.update { it.copy(pendingDisableGridForSingle = null) }
+    }
+
+    /** Confirm: turn off image grid on affected screens, then set the pending single image. */
+    fun confirmDisableGridAndSetSingle() {
+        val item = _state.value.pendingDisableGridForSingle ?: return
+        viewModelScope.launch {
+            val target = _state.value.target
+            val screens = when (target) {
+                WallpaperTarget.BOTH -> listOf(WallpaperTarget.HOME, WallpaperTarget.LOCK)
+                WallpaperTarget.LOCK -> listOf(WallpaperTarget.LOCK)
+                else -> listOf(WallpaperTarget.HOME)
+            }
+            for (screen in screens) {
+                if (ImageGrid.isEnabled(prefs.imageGridMode(screen).first())) {
+                    prefs.setImageGridMode(screen, ImageGrid.MODE_OFF)
+                }
+            }
+            _state.update { it.copy(pendingDisableGridForSingle = null) }
+            applyWallpaperItem(item, fromRandom = false)
+        }
+    }
+
+    /** Re-apply a history image-grid group (refills missing cells randomly). */
+    fun applyHistoryGridEntry(entry: WallpaperHistoryEntry) {
+        if (!entry.isGrid) {
+            entry.toWallpaperItem()?.let { setWallpaperItem(it) }
+            return
+        }
+        viewModelScope.launch {
+            _state.update { it.copy(isLoading = true, errorMessage = null) }
+            try {
+                val target = when (entry.target) {
+                    "lock" -> WallpaperTarget.LOCK
+                    else -> WallpaperTarget.HOME
+                }
+                // Ensure grid is on (auto) for this screen so subsequent advances work.
+                if (!ImageGrid.isEnabled(prefs.imageGridMode(target).first())) {
+                    prefs.setImageGridMode(target, ImageGrid.MODE_AUTO)
+                }
+                if (entry.gridSize > 0) {
+                    prefs.setImageGridSize(target, entry.gridSize)
+                }
+                val ok = imageGridApplier.applyHistoryGroup(
+                    target = target,
+                    folderUri = entry.folderUri,
+                    cellUris = entry.cellUris,
+                    gridSize = entry.gridSize.takeIf { it > 0 } ?: entry.cellUris.size
+                )
+                if (!ok) {
+                    _state.update {
+                        it.copy(isLoading = false, errorMessage = "应用宫格组失败：文件夹无可用图片")
+                    }
+                    return@launch
+                }
+                finishApplyUi(target, fromRandom = false, grid = true)
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(isLoading = false, errorMessage = e.message ?: "应用宫格组失败")
+                }
+            }
+        }
+    }
+
+    fun removeHistoryCell(entryId: String, cellUri: String) {
+        viewModelScope.launch {
+            wallpaperHistoryStore.removeCell(entryId, cellUri)
+        }
+    }
+
+    fun removeHistoryEntry(entryId: String) {
+        viewModelScope.launch {
+            wallpaperHistoryStore.removeById(entryId)
+        }
     }
 
     /** Random pick from the current picker folder (or visible pool) and set as wallpaper. */
@@ -915,30 +1008,8 @@ class WallpaperViewModel @Inject constructor(
                     }
                 }
             }
-            // Image + grid on: compose collage instead of single URI.
-            if (item.type == FolderType.IMAGE && shouldUseImageGrid(target, _state.value)) {
-                val preferManual = gridModeFor(target, _state.value) == ImageGrid.MODE_MANUAL
-                val ok = imageGridApplier.tryApplyFromPicker(
-                    target = target,
-                    preferManual = preferManual,
-                    manualUris = if (preferManual) {
-                        val cells = gridCellsFor(target, _state.value)
-                        if (item.uri.toString() !in cells && cells.size < ImageGrid.cellCount(gridSizeFor(target, _state.value))) {
-                            cells + item.uri.toString()
-                        } else cells
-                    } else null,
-                    folderUriHint = item.folderUri.takeIf { it.isNotBlank() }
-                        ?: _state.value.selectedFolderUri
-                )
-                if (ok) {
-                    if (!isPresetDrivingUi() && !scheduleManager.isEnabled()) {
-                        rememberActiveFolderFromItem(item, target)
-                    }
-                    finishApplyUi(target, fromRandom, grid = true)
-                    return
-                }
-            }
-            wallpaperRepository.setWallpaper(item, target)
+            // Single / video apply only. Grid applies go through [applyImageGridFromPicker].
+            wallpaperRepository.setWallpaper(item.copy(gridCellUris = emptyList(), gridSize = 0), target)
             // Only an actual set updates 指定仓 — browsing/refresh must not.
             if (!isPresetDrivingUi() && !scheduleManager.isEnabled()) {
                 rememberActiveFolderFromItem(item, target)

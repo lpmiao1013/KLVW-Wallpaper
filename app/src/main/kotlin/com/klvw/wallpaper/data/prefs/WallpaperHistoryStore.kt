@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.klvw.wallpaper.data.model.FolderType
+import com.klvw.wallpaper.data.model.ImageGrid
 import com.klvw.wallpaper.data.model.WallpaperItem
 import com.klvw.wallpaper.data.model.WallpaperTarget
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -31,8 +32,14 @@ data class WallpaperHistoryEntry(
     val folderUri: String,
     val folderLabel: String,
     val fileUri: String,
-    val displayName: String
+    val displayName: String,
+    /** Source cell URIs for image-grid groups; empty for single media. */
+    val cellUris: List<String> = emptyList(),
+    /** 4 / 6 / 8 when [cellUris] non-empty. */
+    val gridSize: Int = 0
 ) {
+    val isGrid: Boolean get() = cellUris.isNotEmpty()
+
     fun toWallpaperItem(): WallpaperItem? {
         val folderType = when (type) {
             "video" -> FolderType.VIDEO
@@ -44,6 +51,22 @@ data class WallpaperHistoryEntry(
                 uri = android.net.Uri.parse(fileUri),
                 type = folderType,
                 displayName = displayName,
+                folderUri = folderUri,
+                gridCellUris = cellUris,
+                gridSize = gridSize
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun cellAsWallpaperItem(index: Int): WallpaperItem? {
+        val uri = cellUris.getOrNull(index)?.takeIf { it.isNotBlank() } ?: return null
+        return try {
+            WallpaperItem(
+                uri = android.net.Uri.parse(uri),
+                type = FolderType.IMAGE,
+                displayName = uri.substringAfterLast('/').ifBlank { "格${index + 1}" },
                 folderUri = folderUri
             )
         } catch (_: Exception) {
@@ -80,6 +103,8 @@ class WallpaperHistoryStore @Inject constructor(
             FolderType.STATIC -> "static"
             else -> "image"
         }
+        val cells = item.gridCellUris.map { it.trim() }.filter { it.isNotEmpty() }
+        val gSize = if (cells.isNotEmpty()) ImageGrid.normalizeSize(item.gridSize) else 0
         context.wallpaperHistoryStore.edit { prefs ->
             val list = parse(prefs[key].orEmpty()).toMutableList()
             screens.forEachIndexed { index, screen ->
@@ -93,7 +118,9 @@ class WallpaperHistoryStore @Inject constructor(
                         folderUri = item.folderUri,
                         folderLabel = folderLabel,
                         fileUri = item.uri.toString(),
-                        displayName = item.displayName.ifBlank { item.uri.lastPathSegment.orEmpty() }
+                        displayName = item.displayName.ifBlank { item.uri.lastPathSegment.orEmpty() },
+                        cellUris = cells,
+                        gridSize = gSize
                     )
                 )
             }
@@ -105,8 +132,37 @@ class WallpaperHistoryStore @Inject constructor(
     suspend fun removeByFileUri(fileUri: String) {
         if (fileUri.isBlank()) return
         context.wallpaperHistoryStore.edit { prefs ->
-            val list = parse(prefs[key].orEmpty()).filterNot { it.fileUri == fileUri }
-            prefs[key] = encode(list)
+            val next = parse(prefs[key].orEmpty()).mapNotNull { e ->
+                if (e.fileUri == fileUri) return@mapNotNull null
+                if (!e.isGrid) return@mapNotNull e
+                val cells = e.cellUris.filter { it != fileUri }
+                when {
+                    cells.isEmpty() -> null
+                    cells.size == e.cellUris.size -> e
+                    else -> e.copy(
+                        cellUris = cells,
+                        displayName = "图片宫格(${cells.size}格)"
+                    )
+                }
+            }
+            prefs[key] = encode(next)
+        }
+    }
+
+    /** Remove one cell from a grid history entry; drops the entry if no cells remain. */
+    suspend fun removeCell(entryId: String, cellUri: String) {
+        if (entryId.isBlank() || cellUri.isBlank()) return
+        context.wallpaperHistoryStore.edit { prefs ->
+            val next = parse(prefs[key].orEmpty()).mapNotNull { e ->
+                if (e.id != entryId) return@mapNotNull e
+                val cells = e.cellUris.filter { it != cellUri }
+                if (cells.isEmpty()) null
+                else e.copy(
+                    cellUris = cells,
+                    displayName = "图片宫格(${cells.size}格)"
+                )
+            }
+            prefs[key] = encode(next)
         }
     }
 
@@ -125,7 +181,8 @@ class WallpaperHistoryStore @Inject constructor(
                 if (e.folderUri != oldFolderUri) e
                 else e.copy(
                     folderUri = newFolderUri,
-                    fileUri = e.fileUri.replace(oldFolderUri, newFolderUri)
+                    fileUri = e.fileUri.replace(oldFolderUri, newFolderUri),
+                    cellUris = e.cellUris.map { it.replace(oldFolderUri, newFolderUri) }
                 )
             }
             prefs[key] = encode(list)
@@ -149,6 +206,7 @@ class WallpaperHistoryStore @Inject constructor(
             buildList {
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
+                    val cells = parseStringList(o.optJSONArray("cells"))
                     add(
                         WallpaperHistoryEntry(
                             id = o.optString("id").ifBlank { UUID.randomUUID().toString() },
@@ -158,7 +216,11 @@ class WallpaperHistoryStore @Inject constructor(
                             folderUri = o.optString("folderUri"),
                             folderLabel = o.optString("folderLabel"),
                             fileUri = o.optString("fileUri"),
-                            displayName = o.optString("displayName")
+                            displayName = o.optString("displayName"),
+                            cellUris = cells,
+                            gridSize = if (cells.isNotEmpty()) {
+                                ImageGrid.normalizeSize(o.optInt("gridSize", cells.size))
+                            } else 0
                         )
                     )
                 }
@@ -168,20 +230,34 @@ class WallpaperHistoryStore @Inject constructor(
         }
     }
 
+    private fun parseStringList(arr: JSONArray?): List<String> {
+        if (arr == null || arr.length() == 0) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                arr.optString(i).takeIf { it.isNotBlank() }?.let { add(it) }
+            }
+        }
+    }
+
     private fun encode(list: List<WallpaperHistoryEntry>): String {
         val arr = JSONArray()
         list.forEach { e ->
-            arr.put(
-                JSONObject()
-                    .put("id", e.id)
-                    .put("ts", e.timestamp)
-                    .put("target", e.target)
-                    .put("type", e.type)
-                    .put("folderUri", e.folderUri)
-                    .put("folderLabel", e.folderLabel)
-                    .put("fileUri", e.fileUri)
-                    .put("displayName", e.displayName)
-            )
+            val o = JSONObject()
+                .put("id", e.id)
+                .put("ts", e.timestamp)
+                .put("target", e.target)
+                .put("type", e.type)
+                .put("folderUri", e.folderUri)
+                .put("folderLabel", e.folderLabel)
+                .put("fileUri", e.fileUri)
+                .put("displayName", e.displayName)
+            if (e.cellUris.isNotEmpty()) {
+                val cells = JSONArray()
+                e.cellUris.forEach { cells.put(it) }
+                o.put("cells", cells)
+                o.put("gridSize", e.gridSize)
+            }
+            arr.put(o)
         }
         return arr.toString()
     }

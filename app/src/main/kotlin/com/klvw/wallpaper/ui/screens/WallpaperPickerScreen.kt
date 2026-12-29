@@ -303,72 +303,6 @@ fun WallpaperPickerScreen(viewModel: WallpaperViewModel) {
             }
         }
 
-        // Image grid fill mode — only when this screen's grid is enabled (image tab).
-        if (imageGridActive) {
-            val screenLabel = when (state.target) {
-                WallpaperTarget.LOCK -> "锁屏"
-                WallpaperTarget.BOTH -> "双屏"
-                else -> "桌面"
-            }
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(SurfaceGlass)
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    "$screenLabel 图片宫格 · ${gridSizeForTarget}格",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = gridModeForTarget == ImageGrid.MODE_AUTO,
-                        onClick = {
-                            val t = if (state.target == WallpaperTarget.LOCK) {
-                                WallpaperTarget.LOCK
-                            } else {
-                                WallpaperTarget.HOME
-                            }
-                            viewModel.setImageGridMode(t, ImageGrid.MODE_AUTO)
-                        },
-                        enabled = tabsEnabled && state.target != WallpaperTarget.BOTH,
-                        label = { Text("自动随机") }
-                    )
-                    FilterChip(
-                        selected = gridModeForTarget == ImageGrid.MODE_MANUAL,
-                        onClick = {
-                            val t = if (state.target == WallpaperTarget.LOCK) {
-                                WallpaperTarget.LOCK
-                            } else {
-                                WallpaperTarget.HOME
-                            }
-                            viewModel.setImageGridMode(t, ImageGrid.MODE_MANUAL)
-                        },
-                        enabled = tabsEnabled && state.target != WallpaperTarget.BOTH,
-                        label = { Text("手动选择") }
-                    )
-                }
-                if (imageGridManual) {
-                    val need = ImageGrid.cellCount(gridSizeForTarget)
-                    Text(
-                        "已选 ${gridCellsForTarget.size}/$need（点缩略图勾选；不足格将从文件夹补齐，允许重复）",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                if (state.target == WallpaperTarget.BOTH) {
-                    Text(
-                        "双屏时请分别切到桌面/锁屏设置宫格填格方式。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-        }
-
         // Media grid / loading / empty state
         when {
             state.isLoadingPreview -> {
@@ -526,6 +460,41 @@ fun WallpaperPickerScreen(viewModel: WallpaperViewModel) {
                     }
                 }
             }
+            // Compact grid fill mode — one row under refresh, only when image grid is on.
+            if (imageGridActive) {
+                val gridTarget = if (state.target == WallpaperTarget.LOCK) {
+                    WallpaperTarget.LOCK
+                } else {
+                    WallpaperTarget.HOME
+                }
+                val need = ImageGrid.cellCount(gridSizeForTarget)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FilterChip(
+                        selected = gridModeForTarget == ImageGrid.MODE_AUTO,
+                        onClick = { viewModel.setImageGridMode(gridTarget, ImageGrid.MODE_AUTO) },
+                        enabled = tabsEnabled && state.target != WallpaperTarget.BOTH,
+                        label = { Text("自动随机") }
+                    )
+                    FilterChip(
+                        selected = gridModeForTarget == ImageGrid.MODE_MANUAL,
+                        onClick = { viewModel.setImageGridMode(gridTarget, ImageGrid.MODE_MANUAL) },
+                        enabled = tabsEnabled && state.target != WallpaperTarget.BOTH,
+                        label = { Text("手动选择") }
+                    )
+                    if (imageGridManual) {
+                        Text(
+                            "${gridCellsForTarget.size}/$need",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
         }
 
         state.successMessage?.let {
@@ -559,6 +528,10 @@ fun WallpaperPickerScreen(viewModel: WallpaperViewModel) {
             onWriteReauthorize = { toAuth, tree, onDone ->
                 viewModel.onFolderWriteReauthorized(toAuth, tree, onDone)
             },
+            onSetWallpaper = { toSet ->
+                viewModel.setWallpaperItem(toSet)
+                previewItem = null
+            },
             scaleOverride = overrides[uriKey]?.scaleMode,
             onScaleOverrideChange = { mode ->
                 viewModel.setItemScaleMode(uriKey, mode)
@@ -570,6 +543,26 @@ fun WallpaperPickerScreen(viewModel: WallpaperViewModel) {
             playOnceOverride = overrides[uriKey]?.playOnce,
             onPlayOnceOverrideChange = { mode ->
                 viewModel.setItemPlayOnce(uriKey, mode)
+            }
+        )
+    }
+
+    state.pendingDisableGridForSingle?.let { pending ->
+        AlertDialog(
+            onDismissRequest = { viewModel.cancelDisableGridForSingle() },
+            title = { Text("关闭宫格并设为单张？") },
+            text = {
+                Text("当前目标屏已开启图片宫格。设为单张壁纸将关闭对应屏的宫格功能，并按普通单图流程应用。")
+            },
+            confirmButton = {
+                TextButton(onClick = { viewModel.confirmDisableGridAndSetSingle() }) {
+                    Text("确认")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.cancelDisableGridForSingle() }) {
+                    Text("取消")
+                }
             }
         )
     }

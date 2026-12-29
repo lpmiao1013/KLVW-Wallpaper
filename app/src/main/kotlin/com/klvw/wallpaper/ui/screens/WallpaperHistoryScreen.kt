@@ -7,12 +7,15 @@ import coil3.memory.MemoryCache
 import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import coil3.size.Scale
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -32,6 +35,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import com.klvw.wallpaper.data.model.WallpaperItem
@@ -104,6 +109,12 @@ fun WallpaperHistorySettingsScreen(
     }
 
     fun requestDelete(entry: WallpaperHistoryEntry) {
+        // Grid history card trash drops the record only (sources stay until deleted per-cell).
+        if (entry.isGrid) {
+            viewModel.removeHistoryEntry(entry.id)
+            if (previewEntry?.id == entry.id) previewEntry = null
+            return
+        }
         val item = entry.toWallpaperItem() ?: run {
             blockMessage = "无法解析该历史记录"
             return
@@ -326,13 +337,38 @@ fun WallpaperHistorySettingsScreen(
 
     val mediaOverrides by viewModel.mediaDisplayOverrides.collectAsStateWithLifecycle()
 
+    // Keep previewEntry in sync after cell removals.
+    val livePreview = remember(entries, previewEntry?.id) {
+        previewEntry?.id?.let { id -> entries.firstOrNull { it.id == id } }
+    }
+    LaunchedEffect(livePreview, previewEntry?.id) {
+        when {
+            previewEntry == null -> Unit
+            livePreview == null -> previewEntry = null
+            livePreview != previewEntry -> previewEntry = livePreview
+        }
+    }
+
     previewEntry?.let { entry ->
-        val item = entry.toWallpaperItem()
-        if (item != null) {
-            val uriKey = item.uri.toString()
-            MediaPreviewDialog(
-                item = item,
+        if (entry.isGrid) {
+            GridHistoryPreviewDialog(
+                entry = entry,
+                overrides = mediaOverrides,
                 onDismiss = { previewEntry = null },
+                onApplyGroup = {
+                    viewModel.applyHistoryGridEntry(entry)
+                    previewEntry = null
+                },
+                onSetSingle = { cell ->
+                    val screen = if (entry.target == "lock") {
+                        com.klvw.wallpaper.data.model.WallpaperTarget.LOCK
+                    } else {
+                        com.klvw.wallpaper.data.model.WallpaperTarget.HOME
+                    }
+                    viewModel.setTarget(screen)
+                    viewModel.setWallpaperItem(cell)
+                    previewEntry = null
+                },
                 onPrepareDelete = { toDelete, onResult ->
                     viewModel.prepareDeleteSource(toDelete, onResult)
                 },
@@ -340,38 +376,99 @@ fun WallpaperHistorySettingsScreen(
                     viewModel.switchAwayFromSource(toSwitch, onDone)
                 },
                 onDeleteSource = { toDelete, onDone ->
+                    val cellUri = toDelete.uri.toString()
                     viewModel.deleteSourceFile(toDelete) { ok, msg ->
                         viewModel.clearMessage()
-                        onDone(ok, msg)
                         if (ok) {
-                            previewEntry = null
-                            showResult(true, msg)
+                            viewModel.removeHistoryCell(entry.id, cellUri)
                         }
+                        onDone(ok, msg)
+                        if (ok) showResult(true, msg)
                     }
-                },
-                onSetWallpaper = { toSet ->
-                    viewModel.setWallpaperItem(toSet)
-                    previewEntry = null
                 },
                 onWriteReauthorize = { toAuth, tree, onDone ->
                     viewModel.onFolderWriteReauthorized(toAuth, tree, onDone)
                 },
-                scaleOverride = mediaOverrides[uriKey]?.scaleMode,
-                onScaleOverrideChange = { mode ->
-                    viewModel.setItemScaleMode(uriKey, mode)
+                onScaleOverrideChange = { uri, mode ->
+                    viewModel.setItemScaleMode(uri, mode)
                 },
-                rotateOverride = mediaOverrides[uriKey]?.rotateMode,
-                onRotateOverrideChange = { mode ->
-                    viewModel.setItemRotateMode(uriKey, mode)
-                },
-                playOnceOverride = mediaOverrides[uriKey]?.playOnce,
-                onPlayOnceOverrideChange = { mode ->
-                    viewModel.setItemPlayOnce(uriKey, mode)
+                onRotateOverrideChange = { uri, mode ->
+                    viewModel.setItemRotateMode(uri, mode)
                 }
             )
         } else {
-            previewEntry = null
+            val item = entry.toWallpaperItem()
+            if (item != null) {
+                val uriKey = item.uri.toString()
+                MediaPreviewDialog(
+                    item = item,
+                    onDismiss = { previewEntry = null },
+                    onPrepareDelete = { toDelete, onResult ->
+                        viewModel.prepareDeleteSource(toDelete, onResult)
+                    },
+                    onSwitchAway = { toSwitch, onDone ->
+                        viewModel.switchAwayFromSource(toSwitch, onDone)
+                    },
+                    onDeleteSource = { toDelete, onDone ->
+                        viewModel.deleteSourceFile(toDelete) { ok, msg ->
+                            viewModel.clearMessage()
+                            onDone(ok, msg)
+                            if (ok) {
+                                previewEntry = null
+                                showResult(true, msg)
+                            }
+                        }
+                    },
+                    onSetWallpaper = { toSet ->
+                        val screen = if (entry.target == "lock") {
+                            com.klvw.wallpaper.data.model.WallpaperTarget.LOCK
+                        } else {
+                            com.klvw.wallpaper.data.model.WallpaperTarget.HOME
+                        }
+                        viewModel.setTarget(screen)
+                        viewModel.setWallpaperItem(toSet)
+                        previewEntry = null
+                    },
+                    onWriteReauthorize = { toAuth, tree, onDone ->
+                        viewModel.onFolderWriteReauthorized(toAuth, tree, onDone)
+                    },
+                    scaleOverride = mediaOverrides[uriKey]?.scaleMode,
+                    onScaleOverrideChange = { mode ->
+                        viewModel.setItemScaleMode(uriKey, mode)
+                    },
+                    rotateOverride = mediaOverrides[uriKey]?.rotateMode,
+                    onRotateOverrideChange = { mode ->
+                        viewModel.setItemRotateMode(uriKey, mode)
+                    },
+                    playOnceOverride = mediaOverrides[uriKey]?.playOnce,
+                    onPlayOnceOverrideChange = { mode ->
+                        viewModel.setItemPlayOnce(uriKey, mode)
+                    }
+                )
+            } else {
+                previewEntry = null
+            }
         }
+    }
+
+    uiState.pendingDisableGridForSingle?.let {
+        AlertDialog(
+            onDismissRequest = { viewModel.cancelDisableGridForSingle() },
+            title = { Text("关闭宫格并设为单张？") },
+            text = {
+                Text("当前目标屏已开启图片宫格。设为单张壁纸将关闭对应屏的宫格功能，并按普通单图流程应用。")
+            },
+            confirmButton = {
+                TextButton(onClick = { viewModel.confirmDisableGridAndSetSingle() }) {
+                    Text("确认")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.cancelDisableGridForSingle() }) {
+                    Text("取消")
+                }
+            }
+        )
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -496,13 +593,15 @@ private fun HistoryCard(
     onDelete: () -> Unit
 ) {
     val context = LocalContext.current
-    val fileUri = remember(entry.fileUri) {
-        runCatching { Uri.parse(entry.fileUri) }.getOrNull()
+    val thumbUri = remember(entry.fileUri, entry.cellUris) {
+        val raw = entry.cellUris.firstOrNull()?.takeIf { it.isNotBlank() } ?: entry.fileUri
+        runCatching { Uri.parse(raw) }.getOrNull()
     }
     val screenLabel = if (entry.target == "lock") "锁屏" else "桌面"
-    val typeLabel = when (entry.type) {
-        "video" -> "视频"
-        "static" -> "静态"
+    val typeLabel = when {
+        entry.isGrid -> "宫格${entry.cellUris.size}"
+        entry.type == "video" -> "视频"
+        entry.type == "static" -> "静态"
         else -> "图片"
     }
     Column(
@@ -517,12 +616,12 @@ private fun HistoryCard(
                 .background(Color(0xFF2A2A2A))
                 .clickable(onClick = onOpen)
         ) {
-            if (fileUri != null) {
+            if (thumbUri != null) {
                 AsyncImage(
-                    model = remember(entry.fileUri) {
-                        val cacheKey = "hist_${entry.fileUri}"
+                    model = remember(thumbUri) {
+                        val cacheKey = "hist_${thumbUri}"
                         ImageRequest.Builder(context)
-                            .data(fileUri)
+                            .data(thumbUri)
                             .size(360, 640)
                             .scale(Scale.FILL)
                             .memoryCachePolicy(CachePolicy.ENABLED)
@@ -549,6 +648,19 @@ private fun HistoryCard(
                         .size(18.dp)
                 )
             }
+            if (entry.isGrid) {
+                Text(
+                    "${entry.cellUris.size}格",
+                    color = Color.White,
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(4.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(Color.Black.copy(alpha = 0.55f))
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                )
+            }
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
@@ -561,7 +673,7 @@ private fun HistoryCard(
             ) {
                 Icon(
                     Icons.Default.Delete,
-                    contentDescription = "删除源文件",
+                    contentDescription = if (entry.isGrid) "删除历史" else "删除源文件",
                     tint = Color(0xFFFF8A80),
                     modifier = Modifier.size(14.dp)
                 )
@@ -594,5 +706,289 @@ private fun HistoryCard(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun GridHistoryPreviewDialog(
+    entry: WallpaperHistoryEntry,
+    overrides: Map<String, com.klvw.wallpaper.data.prefs.MediaDisplayOverride>,
+    onDismiss: () -> Unit,
+    onApplyGroup: () -> Unit,
+    onSetSingle: (WallpaperItem) -> Unit,
+    onPrepareDelete: (WallpaperItem, (DeleteSourcePrep) -> Unit) -> Unit,
+    onSwitchAway: (WallpaperItem, (Boolean, String?) -> Unit) -> Unit,
+    onDeleteSource: (WallpaperItem, (Boolean, String?) -> Unit) -> Unit,
+    onWriteReauthorize: (WallpaperItem, Uri, (Boolean, String?, WallpaperItem?) -> Unit) -> Unit,
+    onScaleOverrideChange: (String, String?) -> Unit,
+    onRotateOverrideChange: (String, String?) -> Unit
+) {
+    val cells = remember(entry.cellUris, entry.id) {
+        entry.cellUris.mapIndexedNotNull { i, _ -> entry.cellAsWallpaperItem(i) }
+    }
+    if (cells.isEmpty()) {
+        LaunchedEffect(Unit) { onDismiss() }
+        return
+    }
+    val pagerState = rememberPagerState(pageCount = { cells.size })
+    val page = pagerState.currentPage.coerceIn(0, cells.lastIndex)
+    var workingCells by remember(entry.id) { mutableStateOf(cells) }
+    LaunchedEffect(cells) { workingCells = cells }
+    val current = workingCells.getOrNull(page) ?: workingCells.first()
+    val uriKey = current.uri.toString()
+    val scaleOverride = overrides[uriKey]?.scaleMode
+    val rotateOverride = overrides[uriKey]?.rotateMode
+
+    var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showNeedSwitch by remember { mutableStateOf(false) }
+    var showNeedWrite by remember { mutableStateOf(false) }
+    var blockMessage by remember { mutableStateOf<String?>(null) }
+    var switching by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf(false) }
+    var authorizing by remember { mutableStateOf(false) }
+
+    fun handlePrep(prep: DeleteSourcePrep) {
+        when (prep) {
+            is DeleteSourcePrep.Blocked -> blockMessage = prep.message
+            is DeleteSourcePrep.NeedWritePermission -> showNeedWrite = true
+            is DeleteSourcePrep.NeedSwitchFirst -> showNeedSwitch = true
+            is DeleteSourcePrep.ReadyToConfirm -> showDeleteConfirm = true
+        }
+    }
+
+    val writeAuthLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { tree ->
+        authorizing = false
+        if (tree == null) return@rememberLauncherForActivityResult
+        onWriteReauthorize(current, tree) { ok, err, remapped ->
+            if (!ok) {
+                blockMessage = err ?: "授权失败"
+                return@onWriteReauthorize
+            }
+            val next = remapped ?: current
+            workingCells = workingCells.map {
+                if (it.uri == current.uri) next else it
+            }
+            showNeedWrite = false
+            onPrepareDelete(next) { handlePrep(it) }
+        }
+    }
+
+    blockMessage?.let { msg ->
+        AlertDialog(
+            onDismissRequest = { blockMessage = null },
+            text = { Text(msg, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth()) },
+            confirmButton = {
+                TextButton(onClick = { blockMessage = null }) { Text("知道了") }
+            }
+        )
+    }
+    if (showNeedWrite) {
+        AlertDialog(
+            onDismissRequest = { if (!authorizing) showNeedWrite = false },
+            text = {
+                Text(
+                    "删除源文件需要写入权限。请点选原来的文件夹重新授权。",
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !authorizing,
+                    onClick = {
+                        authorizing = true
+                        val start = current.folderUri.takeIf { it.isNotBlank() }
+                            ?.let { runCatching { Uri.parse(it) }.getOrNull() }
+                        writeAuthLauncher.launch(start)
+                    }
+                ) { Text(if (authorizing) "授权中…" else "去授权") }
+            },
+            dismissButton = {
+                TextButton(enabled = !authorizing, onClick = { showNeedWrite = false }) {
+                    Text("取消")
+                }
+            }
+        )
+    }
+    if (showNeedSwitch) {
+        AlertDialog(
+            onDismissRequest = { if (!switching) showNeedSwitch = false },
+            text = {
+                Text(
+                    "当前格正在作为壁纸使用，请先切换后再删。",
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !switching,
+                    onClick = {
+                        switching = true
+                        onSwitchAway(current) { ok, msg ->
+                            switching = false
+                            if (ok) {
+                                showNeedSwitch = false
+                                onPrepareDelete(current) { handlePrep(it) }
+                            } else {
+                                blockMessage = msg ?: "切换失败"
+                            }
+                        }
+                    }
+                ) { Text(if (switching) "切换中…" else "先切换") }
+            },
+            dismissButton = {
+                TextButton(enabled = !switching, onClick = { showNeedSwitch = false }) {
+                    Text("取消")
+                }
+            }
+        )
+    }
+    if (showDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { if (!deleting) showDeleteConfirm = false },
+            text = {
+                Text(
+                    "删除当前格源文件，并从未组历史中移除该格。",
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !deleting,
+                    onClick = {
+                        deleting = true
+                        onDeleteSource(current) { ok, _ ->
+                            deleting = false
+                            showDeleteConfirm = false
+                            if (!ok) return@onDeleteSource
+                            // Entry sync via livePreview; dismiss if emptied.
+                        }
+                    }
+                ) {
+                    Text(
+                        if (deleting) "删除中…" else "删除",
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !deleting, onClick = { showDeleteConfirm = false }) {
+                    Text("取消")
+                }
+            }
+        )
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        val context = LocalContext.current
+        Column(
+            modifier = Modifier
+                .fillMaxWidth(0.92f)
+                .clip(RoundedCornerShape(16.dp))
+                .background(MaterialTheme.colorScheme.surface)
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "宫格预览 ${page + 1}/${workingCells.size}",
+                    style = MaterialTheme.typography.titleSmall,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = onDismiss) { Text("关闭") }
+            }
+
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(360.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xFF1A1A1A))
+            ) { p ->
+                val cell = workingCells.getOrNull(p) ?: return@HorizontalPager
+                AsyncImage(
+                    model = remember(cell.uri) {
+                        ImageRequest.Builder(context)
+                            .data(cell.uri)
+                            .size(720, 1280)
+                            .scale(Scale.FIT)
+                            .memoryCachePolicy(CachePolicy.ENABLED)
+                            .diskCachePolicy(CachePolicy.ENABLED)
+                            .build()
+                    },
+                    contentDescription = cell.displayName,
+                    placeholder = remember { ColorPainter(Color(0xFF2A2A2A)) },
+                    error = remember { ColorPainter(Color(0xFF1A1A1A)) },
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+
+            Text(
+                current.displayName,
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("适应模式（仅此格）", style = MaterialTheme.typography.labelMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(null to "全局", "fill" to "填充", "fit" to "适应", "stretch" to "拉伸")
+                        .forEach { (value, label) ->
+                            FilterChip(
+                                selected = scaleOverride == value,
+                                onClick = {
+                                    if (scaleOverride != value) onScaleOverrideChange(uriKey, value)
+                                },
+                                label = { Text(label) }
+                            )
+                        }
+                }
+                Text("旋转（仅此格）", style = MaterialTheme.typography.labelMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(null to "全局", "off" to "关", "90" to "90°", "180" to "180°", "270" to "270°")
+                        .forEach { (value, label) ->
+                            FilterChip(
+                                selected = rotateOverride == value,
+                                onClick = {
+                                    if (rotateOverride != value) onRotateOverrideChange(uriKey, value)
+                                },
+                                label = { Text(label) }
+                            )
+                        }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = { onPrepareDelete(current) { handlePrep(it) } },
+                    modifier = Modifier.weight(1f)
+                ) { Text("删本格", maxLines = 1) }
+                OutlinedButton(
+                    onClick = { onSetSingle(current) },
+                    modifier = Modifier.weight(1f)
+                ) { Text("设单张", maxLines = 1) }
+                Button(
+                    onClick = onApplyGroup,
+                    modifier = Modifier.weight(1f)
+                ) { Text("应用本组", maxLines = 1) }
+            }
+        }
     }
 }

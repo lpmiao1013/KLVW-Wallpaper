@@ -379,7 +379,9 @@ class KLVWallpaperService : WallpaperService() {
 
         private suspend fun advanceWallpaper(useVideo: Boolean) {
             val type = if (useVideo) FolderType.VIDEO else FolderType.IMAGE
-            if (type == FolderType.IMAGE && imageGridApplier.tryAdvance(WallpaperTarget.HOME)) {
+            if (type == FolderType.IMAGE &&
+                imageGridApplier.tryAdvance(WallpaperTarget.HOME, fromDoubleTap = true)
+            ) {
                 return
             }
             val folderUri = scheduleManager.resolveFolderUri(WallpaperTarget.HOME, type)
