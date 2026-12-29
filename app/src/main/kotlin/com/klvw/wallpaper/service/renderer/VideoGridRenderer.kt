@@ -1,0 +1,652 @@
+package com.klvw.wallpaper.service.renderer
+
+import android.content.Context
+import android.graphics.SurfaceTexture
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.opengl.EGL14
+import android.opengl.EGLConfig
+import android.opengl.EGLContext
+import android.opengl.EGLDisplay
+import android.opengl.EGLSurface
+import android.opengl.GLES11Ext
+import android.opengl.GLES20
+import android.opengl.Matrix
+import android.os.Handler
+import android.os.HandlerThread
+import android.util.Log
+import android.view.Surface
+import android.view.SurfaceHolder
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
+import androidx.media3.exoplayer.ExoPlayer
+import com.klvw.wallpaper.data.model.ImageGrid
+import com.klvw.wallpaper.data.model.VideoSharpnessMode
+import com.klvw.wallpaper.data.model.WallpaperScaleMode
+import com.klvw.wallpaper.data.prefs.MediaDisplayOverride
+import com.klvw.wallpaper.data.prefs.MediaDisplayOverrideStore
+import com.klvw.wallpaper.util.DisplayUtils
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.resume
+import kotlin.math.max
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+
+/**
+ * Multi-cell video wallpaper: N ExoPlayers → N OES SurfaceTextures → one GLES composite.
+ * Falls through to caller (single [VideoRenderer]) if EGL/player setup fails.
+ */
+class VideoGridRenderer(
+    private val context: Context,
+    private val displayUtils: DisplayUtils
+) {
+    private val generation = AtomicInteger(0)
+
+    private var surfaceHolder: SurfaceHolder? = null
+    private var intentionalRelease = false
+
+    private var glThread: HandlerThread? = null
+    private var glHandler: Handler? = null
+
+    private var display: EGLDisplay = EGL14.EGL_NO_DISPLAY
+    private var eglCtx: EGLContext = EGL14.EGL_NO_CONTEXT
+    private var eglSurf: EGLSurface = EGL14.EGL_NO_SURFACE
+    private var cfg: EGLConfig? = null
+
+    private var prog = 0
+    private var posAttr = 0
+    private var uvAttr = 0
+    private var mvpUniform = 0
+    private var stUniform = 0
+    private var samplerUniform = 0
+
+    private var scaleMode: WallpaperScaleMode = WallpaperScaleMode.FILL
+    private var sharpnessMode: VideoSharpnessMode = VideoSharpnessMode.STANDARD
+    private var rotateMismatchEnabled = false
+    private var rotateMismatchCw = true
+    private var overrides: Map<String, MediaDisplayOverride> = emptyMap()
+
+    private var screenW = 0
+    private var screenH = 0
+    private var cols = 2
+    private var rows = 2
+
+    private var cells: List<Cell> = emptyList()
+    private var usingGlPath = false
+
+    private val mvpMatrix = FloatArray(16)
+    private val texMatrix = FloatArray(16)
+    private val dirty = AtomicBoolean(false)
+
+    private class Cell(
+        val uri: Uri,
+        var player: ExoPlayer? = null,
+        var surfaceTexture: SurfaceTexture? = null,
+        var decoderSurface: Surface? = null,
+        var texId: Int = 0,
+        var videoW: Int = 0,
+        var videoH: Int = 0,
+        var rotateDegreesCw: Int = 0,
+        val stMatrix: FloatArray = FloatArray(16),
+        val frameAvailable: AtomicBoolean = AtomicBoolean(false)
+    )
+
+    companion object {
+        private const val TAG = "KLVW-VideoGrid"
+
+        private val EXTRA_ROTATE_90_CW = floatArrayOf(
+            0f, -1f, 0f, 0f,
+            1f, 0f, 0f, 0f,
+            0f, 0f, 1f, 0f,
+            0f, 1f, 0f, 1f
+        )
+        private val EXTRA_ROTATE_180_CW = floatArrayOf(
+            -1f, 0f, 0f, 0f,
+            0f, -1f, 0f, 0f,
+            0f, 0f, 1f, 0f,
+            1f, 1f, 0f, 1f
+        )
+        private val EXTRA_ROTATE_270_CW = floatArrayOf(
+            0f, 1f, 0f, 0f,
+            -1f, 0f, 0f, 0f,
+            0f, 0f, 1f, 0f,
+            1f, 0f, 0f, 1f
+        )
+
+        private fun extraRotateMatrix(degreesCw: Int): FloatArray? =
+            when (((degreesCw % 360) + 360) % 360) {
+                90 -> EXTRA_ROTATE_90_CW
+                180 -> EXTRA_ROTATE_180_CW
+                270 -> EXTRA_ROTATE_270_CW
+                else -> null
+            }
+    }
+
+    /**
+     * @throws IllegalStateException when GL path cannot start (caller should fall back to single video).
+     */
+    fun load(
+        cellUris: List<String>,
+        gridSize: Int,
+        holder: SurfaceHolder,
+        scaleMode: WallpaperScaleMode = WallpaperScaleMode.FILL,
+        rotateMismatchEnabled: Boolean = false,
+        rotateMismatchCw: Boolean = true,
+        sharpnessMode: VideoSharpnessMode = VideoSharpnessMode.STANDARD,
+        overrides: Map<String, MediaDisplayOverride> = emptyMap()
+    ) {
+        release()
+        intentionalRelease = false
+        val gen = generation.incrementAndGet()
+        surfaceHolder = holder
+        this.scaleMode = scaleMode
+        this.sharpnessMode = sharpnessMode
+        this.rotateMismatchEnabled = rotateMismatchEnabled
+        this.rotateMismatchCw = rotateMismatchCw
+        this.overrides = overrides
+
+        val size = ImageGrid.normalizeSize(gridSize)
+        val (c, r) = ImageGrid.colsRows(size)
+        cols = c
+        rows = r
+        val need = c * r
+        val uris = cellUris.map { it.trim() }.filter { it.isNotEmpty() }
+        require(uris.isNotEmpty()) { "video grid cells empty" }
+        val resolved = List(need) { i -> uris[i % uris.size] }
+
+        val metrics = displayUtils.getScreenMetrics()
+        val frame = holder.surfaceFrame
+        screenW = if (frame.width() > 0) frame.width() else metrics.widthPx
+        screenH = if (frame.height() > 0) frame.height() else metrics.heightPx
+
+        cells = resolved.map { uriStr ->
+            val uri = Uri.parse(uriStr)
+            val probed = probeDisplaySize(uri)
+            Cell(uri = uri, videoW = probed.first, videoH = probed.second)
+        }
+
+        val thread = HandlerThread("KLVW-VideoGridGL").also { it.start() }
+        glThread = thread
+        val handler = Handler(thread.looper)
+        glHandler = handler
+
+        var err: Throwable? = null
+        val done = java.util.concurrent.CountDownLatch(1)
+        handler.post {
+            try {
+                if (gen != generation.get()) return@post
+                setupEgl(holder)
+                setupGlProgramOnly()
+                val cellW = (screenW / cols).coerceAtLeast(1)
+                val cellH = (screenH / rows).coerceAtLeast(1)
+                for (cell in cells) {
+                    if (gen != generation.get()) return@post
+                    cell.rotateDegreesCw = MediaDisplayOverrideStore.resolveRotateDegreesCw(
+                        MediaDisplayOverrideStore.rotateOverrideOf(cell.uri.toString(), overrides),
+                        cell.videoW,
+                        cell.videoH,
+                        cellW,
+                        cellH,
+                        rotateMismatchEnabled,
+                        rotateMismatchCw
+                    )
+                    val texIds = IntArray(1)
+                    GLES20.glGenTextures(1, texIds, 0)
+                    cell.texId = texIds[0]
+                    GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, cell.texId)
+                    GLES20.glTexParameteri(
+                        GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR
+                    )
+                    GLES20.glTexParameteri(
+                        GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR
+                    )
+                    GLES20.glTexParameteri(
+                        GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE
+                    )
+                    GLES20.glTexParameteri(
+                        GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE
+                    )
+                    val st = SurfaceTexture(cell.texId).also { cell.surfaceTexture = it }
+                    val (bufW, bufH) = resolveOesBufferSize(
+                        sharpnessMode, cell.videoW, cell.videoH, cellW, cellH,
+                        metrics.widthPx, metrics.heightPx
+                    )
+                    st.setDefaultBufferSize(bufW, bufH)
+                    st.setOnFrameAvailableListener({
+                        cell.frameAvailable.set(true)
+                        dirty.set(true)
+                        handler.post { if (gen == generation.get()) drainAndDraw() }
+                    }, handler)
+                    cell.decoderSurface = Surface(st)
+                    val exo = ExoPlayer.Builder(context).build().apply {
+                        setMediaItem(MediaItem.fromUri(cell.uri), 0L)
+                        repeatMode = Player.REPEAT_MODE_ONE
+                        volume = 0f
+                    }
+                    exo.setVideoSurface(cell.decoderSurface)
+                    exo.addListener(object : Player.Listener {
+                        override fun onVideoSizeChanged(videoSize: VideoSize) {
+                            if (videoSize.width > 0 && videoSize.height > 0) {
+                                cell.videoW = videoSize.width
+                                cell.videoH = videoSize.height
+                                cell.rotateDegreesCw =
+                                    MediaDisplayOverrideStore.resolveRotateDegreesCw(
+                                        MediaDisplayOverrideStore.rotateOverrideOf(
+                                            cell.uri.toString(), overrides
+                                        ),
+                                        cell.videoW,
+                                        cell.videoH,
+                                        cellW,
+                                        cellH,
+                                        rotateMismatchEnabled,
+                                        rotateMismatchCw
+                                    )
+                                dirty.set(true)
+                                handler.post { if (gen == generation.get()) drainAndDraw() }
+                            }
+                        }
+                    })
+                    exo.prepare()
+                    exo.playWhenReady = true
+                    cell.player = exo
+                }
+                usingGlPath = true
+                Log.i(TAG, "grid ${cols}x${rows} cells=${cells.size} egl=${screenW}x${screenH}")
+            } catch (t: Throwable) {
+                err = t
+                Log.e(TAG, "grid setup failed", t)
+                releaseGlAndPlayersOnThread()
+            } finally {
+                done.countDown()
+            }
+        }
+        done.await(15, java.util.concurrent.TimeUnit.SECONDS)
+        if (err != null || !usingGlPath) {
+            release()
+            throw IllegalStateException("VideoGridRenderer setup failed", err)
+        }
+    }
+
+    private fun resolveOesBufferSize(
+        mode: VideoSharpnessMode,
+        vw: Int,
+        vh: Int,
+        sw: Int,
+        sh: Int,
+        dw: Int,
+        dh: Int
+    ): Pair<Int, Int> {
+        val surfaceW = sw.coerceAtLeast(1)
+        val surfaceH = sh.coerceAtLeast(1)
+        val videoOk = vw > 0 && vh > 0
+        return when (mode) {
+            VideoSharpnessMode.POWER -> surfaceW to surfaceH
+            VideoSharpnessMode.STANDARD -> {
+                // Cap OES buffer to cell size to limit multi-decoder memory.
+                if (videoOk) minOf(vw, surfaceW * 2).coerceAtLeast(1) to
+                    minOf(vh, surfaceH * 2).coerceAtLeast(1)
+                else surfaceW to surfaceH
+            }
+            VideoSharpnessMode.QUALITY -> {
+                if (videoOk) max(vw, surfaceW) to max(vh, surfaceH)
+                else max(surfaceW, dw / cols) to max(surfaceH, dh / rows)
+            }
+        }
+    }
+
+    fun pause() = glHandler?.post {
+        cells.forEach { try { it.player?.pause() } catch (_: Exception) {} }
+    }
+
+    fun resume() = glHandler?.post {
+        cells.forEach { try { it.player?.play() } catch (_: Exception) {} }
+    }
+
+    fun detachSurface() {
+        glHandler?.post {
+            cells.forEach { try { it.player?.clearVideoSurface() } catch (_: Exception) {} }
+            if (eglSurf != EGL14.EGL_NO_SURFACE) {
+                EGL14.eglMakeCurrent(
+                    display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT
+                )
+                EGL14.eglDestroySurface(display, eglSurf)
+                eglSurf = EGL14.EGL_NO_SURFACE
+            }
+        }
+    }
+
+    fun surfaceChanged(width: Int, height: Int) {
+        if (width <= 0 || height <= 0) return
+        glHandler?.post {
+            val sizeChanged = screenW != width || screenH != height
+            screenW = width
+            screenH = height
+            if (!usingGlPath || !sizeChanged) return@post
+            val holder = surfaceHolder ?: return@post
+            val surface = holder.surface
+            if (surface == null || !surface.isValid) return@post
+            val config = cfg ?: return@post
+            try {
+                if (eglSurf != EGL14.EGL_NO_SURFACE) {
+                    EGL14.eglMakeCurrent(
+                        display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT
+                    )
+                    EGL14.eglDestroySurface(display, eglSurf)
+                    eglSurf = EGL14.EGL_NO_SURFACE
+                }
+                eglSurf = EGL14.eglCreateWindowSurface(
+                    display, config, surface, intArrayOf(EGL14.EGL_NONE), 0
+                )
+                if (eglSurf == EGL14.EGL_NO_SURFACE) return@post
+                if (!EGL14.eglMakeCurrent(display, eglSurf, eglSurf, eglCtx)) return@post
+                syncScreenSizeFromEgl()
+                dirty.set(true)
+                drainAndDraw()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    fun release() {
+        intentionalRelease = true
+        generation.incrementAndGet()
+        val handler = glHandler
+        val thread = glThread
+        glHandler = null
+        glThread = null
+        surfaceHolder = null
+        usingGlPath = false
+        if (handler != null && thread != null && thread.isAlive) {
+            handler.post {
+                releaseGlAndPlayersOnThread()
+                thread.quitSafely()
+            }
+        } else {
+            releaseGlAndPlayersQuick()
+        }
+        cells = emptyList()
+    }
+
+    suspend fun releaseSuspending() {
+        intentionalRelease = true
+        generation.incrementAndGet()
+        val handler = glHandler
+        val thread = glThread
+        glHandler = null
+        glThread = null
+        surfaceHolder = null
+        usingGlPath = false
+        if (handler == null || thread == null || !thread.isAlive) {
+            releaseGlAndPlayersQuick()
+            delay(32)
+            cells = emptyList()
+            return
+        }
+        suspendCancellableCoroutine { cont ->
+            val posted = handler.post {
+                try {
+                    releaseGlAndPlayersOnThread()
+                } finally {
+                    thread.quitSafely()
+                    if (cont.isActive) cont.resume(Unit)
+                }
+            }
+            if (!posted && cont.isActive) {
+                releaseGlAndPlayersQuick()
+                thread.quitSafely()
+                cont.resume(Unit)
+            }
+        }
+        withContext(Dispatchers.IO) {
+            try { thread.join(2000) } catch (_: InterruptedException) {}
+        }
+        delay(32)
+        cells = emptyList()
+    }
+
+    private fun releaseGlAndPlayersQuick() {
+        cells.forEach { cell ->
+            try { cell.player?.stop() } catch (_: Exception) {}
+            try { cell.player?.clearVideoSurface() } catch (_: Exception) {}
+            try { cell.player?.release() } catch (_: Exception) {}
+            cell.player = null
+            try { cell.decoderSurface?.release() } catch (_: Exception) {}
+            cell.decoderSurface = null
+            try { cell.surfaceTexture?.release() } catch (_: Exception) {}
+            cell.surfaceTexture = null
+        }
+        // GL objects may already be gone if no context — best-effort.
+        releaseEglOnly()
+    }
+
+    private fun releaseGlAndPlayersOnThread() {
+        cells.forEach { cell ->
+            try { cell.player?.stop() } catch (_: Exception) {}
+            try { cell.player?.clearVideoSurface() } catch (_: Exception) {}
+            try { cell.player?.release() } catch (_: Exception) {}
+            cell.player = null
+            try { cell.decoderSurface?.release() } catch (_: Exception) {}
+            cell.decoderSurface = null
+            try { cell.surfaceTexture?.release() } catch (_: Exception) {}
+            cell.surfaceTexture = null
+            if (cell.texId != 0) {
+                try { GLES20.glDeleteTextures(1, intArrayOf(cell.texId), 0) } catch (_: Exception) {}
+                cell.texId = 0
+            }
+        }
+        if (prog != 0) {
+            try { GLES20.glDeleteProgram(prog) } catch (_: Exception) {}
+            prog = 0
+        }
+        releaseEglOnly()
+        usingGlPath = false
+    }
+
+    private fun releaseEglOnly() {
+        if (eglSurf != EGL14.EGL_NO_SURFACE) {
+            EGL14.eglMakeCurrent(
+                display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT
+            )
+            EGL14.eglDestroySurface(display, eglSurf)
+            eglSurf = EGL14.EGL_NO_SURFACE
+        }
+        if (eglCtx != EGL14.EGL_NO_CONTEXT) {
+            EGL14.eglDestroyContext(display, eglCtx)
+            eglCtx = EGL14.EGL_NO_CONTEXT
+        }
+        if (display != EGL14.EGL_NO_DISPLAY) {
+            EGL14.eglTerminate(display)
+            display = EGL14.EGL_NO_DISPLAY
+        }
+        cfg = null
+    }
+
+    private fun setupEgl(holder: SurfaceHolder) {
+        display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+        check(display != EGL14.EGL_NO_DISPLAY) { "eglGetDisplay failed" }
+        check(EGL14.eglInitialize(display, null, 0, null, 0)) { "eglInitialize failed" }
+        val attribs = intArrayOf(
+            EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+            EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8,
+            EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_ALPHA_SIZE, 8,
+            EGL14.EGL_NONE
+        )
+        val cfgs = arrayOfNulls<EGLConfig>(1)
+        val n = IntArray(1)
+        check(EGL14.eglChooseConfig(display, attribs, 0, cfgs, 0, 1, n, 0) && n[0] > 0) {
+            "eglChooseConfig failed"
+        }
+        cfg = cfgs[0]!!
+        val ctxAttribs = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE)
+        eglCtx = EGL14.eglCreateContext(display, cfg!!, EGL14.EGL_NO_CONTEXT, ctxAttribs, 0)
+        check(eglCtx != EGL14.EGL_NO_CONTEXT) { "eglCreateContext failed" }
+        val surface = holder.surface
+        check(surface != null && surface.isValid) { "wallpaper surface invalid" }
+        eglSurf = EGL14.eglCreateWindowSurface(display, cfg!!, surface, intArrayOf(EGL14.EGL_NONE), 0)
+        check(eglSurf != EGL14.EGL_NO_SURFACE) { "eglCreateWindowSurface failed" }
+        check(EGL14.eglMakeCurrent(display, eglSurf, eglSurf, eglCtx)) { "eglMakeCurrent failed" }
+        syncScreenSizeFromEgl()
+    }
+
+    private fun syncScreenSizeFromEgl() {
+        if (display == EGL14.EGL_NO_DISPLAY || eglSurf == EGL14.EGL_NO_SURFACE) return
+        val w = IntArray(1)
+        val h = IntArray(1)
+        if (!EGL14.eglQuerySurface(display, eglSurf, EGL14.EGL_WIDTH, w, 0)) return
+        if (!EGL14.eglQuerySurface(display, eglSurf, EGL14.EGL_HEIGHT, h, 0)) return
+        if (w[0] > 0 && h[0] > 0) {
+            screenW = w[0]
+            screenH = h[0]
+        }
+    }
+
+    private fun setupGlProgramOnly() {
+        val vs = """
+            attribute vec2 aP;
+            attribute vec2 aT;
+            uniform mat4 uMVP;
+            uniform mat4 uST;
+            varying vec2 vT;
+            void main() {
+              gl_Position = uMVP * vec4(aP, 0.0, 1.0);
+              vT = (uST * vec4(aT, 0.0, 1.0)).xy;
+            }
+        """.trimIndent()
+        val precision = if (sharpnessMode == VideoSharpnessMode.POWER) "mediump" else "highp"
+        val fs = """
+            #extension GL_OES_EGL_image_external : require
+            precision $precision float;
+            uniform samplerExternalOES uS;
+            varying vec2 vT;
+            void main() {
+              gl_FragColor = texture2D(uS, vT);
+            }
+        """.trimIndent()
+        prog = linkProgram(compileShader(GLES20.GL_VERTEX_SHADER, vs), compileShader(GLES20.GL_FRAGMENT_SHADER, fs))
+        posAttr = GLES20.glGetAttribLocation(prog, "aP")
+        uvAttr = GLES20.glGetAttribLocation(prog, "aT")
+        mvpUniform = GLES20.glGetUniformLocation(prog, "uMVP")
+        stUniform = GLES20.glGetUniformLocation(prog, "uST")
+        samplerUniform = GLES20.glGetUniformLocation(prog, "uS")
+    }
+
+    private fun drainAndDraw() {
+        if (!usingGlPath) return
+        if (display == EGL14.EGL_NO_DISPLAY || eglSurf == EGL14.EGL_NO_SURFACE) return
+        try {
+            if (!EGL14.eglMakeCurrent(display, eglSurf, eglSurf, eglCtx)) return
+            for (cell in cells) {
+                if (cell.frameAvailable.compareAndSet(true, false)) {
+                    try {
+                        cell.surfaceTexture?.updateTexImage()
+                        cell.surfaceTexture?.getTransformMatrix(cell.stMatrix)
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+            dirty.set(false)
+            drawAllCells()
+            EGL14.eglSwapBuffers(display, eglSurf)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun drawAllCells() {
+        val sw = screenW.coerceAtLeast(1)
+        val sh = screenH.coerceAtLeast(1)
+        val cellWBase = sw / cols
+        val cellHBase = sh / rows
+        GLES20.glClearColor(0f, 0f, 0f, 1f)
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+        GLES20.glUseProgram(prog)
+
+        cells.forEachIndexed { i, cell ->
+            if (cell.texId == 0) return@forEachIndexed
+            val col = i % cols
+            val row = i / cols
+            val left = col * cellWBase
+            val top = row * cellHBase
+            val right = if (col == cols - 1) sw else left + cellWBase
+            val bottom = if (row == rows - 1) sh else top + cellHBase
+            val cw = (right - left).coerceAtLeast(1)
+            val ch = (bottom - top).coerceAtLeast(1)
+            // GL viewport origin is bottom-left.
+            val glY = sh - bottom
+            GLES20.glViewport(left, glY, cw, ch)
+
+            val (effW, effH) = WallpaperLayout.effectiveSize(
+                cell.videoW.coerceAtLeast(1),
+                cell.videoH.coerceAtLeast(1),
+                cell.rotateDegreesCw
+            )
+            val verts = WallpaperLayout.computeVideoQuad(
+                effW.toFloat(), effH.toFloat(), cw.toFloat(), ch.toFloat(), scaleMode
+            )
+            Matrix.setIdentityM(mvpMatrix, 0)
+            val extra = extraRotateMatrix(cell.rotateDegreesCw)
+            if (extra != null) {
+                Matrix.multiplyMM(texMatrix, 0, extra, 0, cell.stMatrix, 0)
+            } else {
+                System.arraycopy(cell.stMatrix, 0, texMatrix, 0, 16)
+            }
+
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, cell.texId)
+            GLES20.glUniform1i(samplerUniform, 0)
+            GLES20.glUniformMatrix4fv(mvpUniform, 1, false, mvpMatrix, 0)
+            GLES20.glUniformMatrix4fv(stUniform, 1, false, texMatrix, 0)
+
+            val buf = ByteBuffer.allocateDirect(verts.size * 4)
+                .order(ByteOrder.nativeOrder()).asFloatBuffer()
+            buf.put(verts).position(0)
+            val stride = 4 * 4
+            buf.position(0)
+            GLES20.glEnableVertexAttribArray(posAttr)
+            GLES20.glVertexAttribPointer(posAttr, 2, GLES20.GL_FLOAT, false, stride, buf)
+            buf.position(2)
+            GLES20.glEnableVertexAttribArray(uvAttr)
+            GLES20.glVertexAttribPointer(uvAttr, 2, GLES20.GL_FLOAT, false, stride, buf)
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+            GLES20.glDisableVertexAttribArray(posAttr)
+            GLES20.glDisableVertexAttribArray(uvAttr)
+        }
+        GLES20.glViewport(0, 0, sw, sh)
+    }
+
+    private fun compileShader(type: Int, src: String): Int {
+        val s = GLES20.glCreateShader(type)
+        GLES20.glShaderSource(s, src)
+        GLES20.glCompileShader(s)
+        return s
+    }
+
+    private fun linkProgram(vs: Int, fs: Int): Int {
+        val p = GLES20.glCreateProgram()
+        GLES20.glAttachShader(p, vs)
+        GLES20.glAttachShader(p, fs)
+        GLES20.glLinkProgram(p)
+        GLES20.glDeleteShader(vs)
+        GLES20.glDeleteShader(fs)
+        return p
+    }
+
+    private fun probeDisplaySize(uri: Uri): Pair<Int, Int> {
+        return try {
+            MediaMetadataRetriever().use { r ->
+                r.setDataSource(context, uri)
+                val w = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+                val h = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+                val rot = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                if (rot == 90 || rot == 270) h to w else w to h
+            }
+        } catch (_: Exception) {
+            0 to 0
+        }
+    }
+}
