@@ -363,6 +363,10 @@ fun WallpaperHistorySettingsScreen(
                 rotateOverride = mediaOverrides[uriKey]?.rotateMode,
                 onRotateOverrideChange = { mode ->
                     viewModel.setItemRotateMode(uriKey, mode)
+                },
+                playOnceOverride = mediaOverrides[uriKey]?.playOnce,
+                onPlayOnceOverrideChange = { mode ->
+                    viewModel.setItemPlayOnce(uriKey, mode)
                 }
             )
         } else {

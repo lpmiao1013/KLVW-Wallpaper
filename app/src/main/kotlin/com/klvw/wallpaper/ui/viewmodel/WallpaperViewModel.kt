@@ -73,6 +73,8 @@ data class WallpaperUiState(
     val rotateMismatchCw: Boolean = true,
     val videoSharpnessMode: String = "standard",
     val doubleTapEnabled: Boolean = false,
+    /** Global: videos play once then advance (per-file override can force). */
+    val videoPlayOnceEnabled: Boolean = false,
     val forceIconColor: String = "auto",
     val tileRandomImageTarget: String = "both",
     val tileRandomVideoTarget: String = "both",
@@ -234,6 +236,11 @@ class WallpaperViewModel @Inject constructor(
         viewModelScope.launch {
             prefs.doubleTapEnabled.collect { enabled ->
                 _state.update { it.copy(doubleTapEnabled = enabled) }
+            }
+        }
+        viewModelScope.launch {
+            prefs.videoPlayOnceEnabled.collect { enabled ->
+                _state.update { it.copy(videoPlayOnceEnabled = enabled) }
             }
         }
 
@@ -1165,6 +1172,14 @@ class WallpaperViewModel @Inject constructor(
         }
     }
 
+    /** Per-file video play-once. null = follow global. */
+    fun setItemPlayOnce(fileUri: String, playOnce: Boolean?) {
+        if (fileUri.isBlank()) return
+        viewModelScope.launch {
+            mediaDisplayOverrideStore.setPlayOnce(fileUri, playOnce)
+        }
+    }
+
     fun setRotateMismatchEnabled(enabled: Boolean) {
         viewModelScope.launch { prefs.setRotateMismatchEnabled(enabled) }
     }
@@ -1183,6 +1198,10 @@ class WallpaperViewModel @Inject constructor(
 
     fun setDoubleTapEnabled(enabled: Boolean) {
         viewModelScope.launch { prefs.setDoubleTapEnabled(enabled) }
+    }
+
+    fun setVideoPlayOnceEnabled(enabled: Boolean) {
+        viewModelScope.launch { prefs.setVideoPlayOnceEnabled(enabled) }
     }
 
     fun setForceIconColor(value: String) {

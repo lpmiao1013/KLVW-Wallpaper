@@ -463,6 +463,10 @@ fun WallpaperPickerScreen(viewModel: WallpaperViewModel) {
             rotateOverride = overrides[uriKey]?.rotateMode,
             onRotateOverrideChange = { mode ->
                 viewModel.setItemRotateMode(uriKey, mode)
+            },
+            playOnceOverride = overrides[uriKey]?.playOnce,
+            onPlayOnceOverrideChange = { mode ->
+                viewModel.setItemPlayOnce(uriKey, mode)
             }
         )
     }
@@ -593,7 +597,10 @@ internal fun MediaPreviewDialog(
     onScaleOverrideChange: ((String?) -> Unit)? = null,
     /** null = follow global auto-rotate; otherwise off|90|180|270 (CW) */
     rotateOverride: String? = null,
-    onRotateOverrideChange: ((String?) -> Unit)? = null
+    onRotateOverrideChange: ((String?) -> Unit)? = null,
+    /** Video only: null = follow global play-once; true/false = force */
+    playOnceOverride: Boolean? = null,
+    onPlayOnceOverrideChange: ((Boolean?) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val config = LocalConfiguration.current
@@ -969,7 +976,8 @@ internal fun MediaPreviewDialog(
             }
         }
 
-        if (onScaleOverrideChange != null || onRotateOverrideChange != null) {
+        val showPlayOnce = workingItem.type == FolderType.VIDEO && onPlayOnceOverrideChange != null
+        if (onScaleOverrideChange != null || onRotateOverrideChange != null || showPlayOnce) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1033,6 +1041,37 @@ internal fun MediaPreviewDialog(
                                     selected = selected,
                                     onClick = {
                                         if (!selected) onRotateOverrideChange(value)
+                                    },
+                                    label = {
+                                        Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+                }
+                if (showPlayOnce) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            "播完切换（仅此视频，优先于全局）",
+                            color = Color.White.copy(alpha = 0.85f),
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(
+                                null to "全局",
+                                true to "开启",
+                                false to "关闭"
+                            ).forEach { (value, label) ->
+                                val selected = playOnceOverride == value
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = {
+                                        if (!selected) onPlayOnceOverrideChange!!(value)
                                     },
                                     label = {
                                         Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)

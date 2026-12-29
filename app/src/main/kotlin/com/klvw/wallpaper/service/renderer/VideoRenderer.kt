@@ -88,6 +88,10 @@ class VideoRenderer(
     private var rotateOverride: String? = null
     private var rotateMismatchEnabled = false
     private var rotateMismatchCw = true
+    /** When true: play once to end then invoke [onPlaybackEnded]; else loop. */
+    private var playOnce = false
+    private var onPlaybackEnded: (() -> Unit)? = null
+    private val endedNotified = AtomicBoolean(false)
     /** Final clockwise degrees after override/global resolve: 0 / 90 / 180 / 270. */
     private var rotateDegreesCw = 0
     private var videoW = 0
@@ -145,6 +149,10 @@ class VideoRenderer(
             }
         }
         override fun onPlaybackStateChanged(playbackState: Int) {
+            if (playbackState == Player.STATE_ENDED && playOnce && !intentionalRelease) {
+                notifyPlaybackEnded()
+                return
+            }
             if (playbackState == Player.STATE_IDLE && !intentionalRelease) {
                 postToPlayerThread { try { player?.prepare() } catch (_: Exception) {} }
             }
@@ -155,6 +163,18 @@ class VideoRenderer(
                 videoH = videoSize.height
                 refreshRotateDegrees()
                 glHandler?.post { if (usingGlPath) requestDraw() }
+            }
+        }
+    }
+
+    private fun notifyPlaybackEnded() {
+        if (!endedNotified.compareAndSet(false, true)) return
+        val cb = onPlaybackEnded ?: return
+        // Deliver on main so Engine can launch coroutines safely.
+        Handler(Looper.getMainLooper()).post {
+            try {
+                cb()
+            } catch (_: Throwable) {
             }
         }
     }
@@ -178,10 +198,13 @@ class VideoRenderer(
         rotateOverride: String? = null,
         rotateMismatchEnabled: Boolean = false,
         rotateMismatchCw: Boolean = true,
-        sharpnessMode: VideoSharpnessMode = VideoSharpnessMode.STANDARD
+        sharpnessMode: VideoSharpnessMode = VideoSharpnessMode.STANDARD,
+        playOnce: Boolean = false,
+        onPlaybackEnded: (() -> Unit)? = null
     ) {
         release()
         intentionalRelease = false
+        endedNotified.set(false)
         val gen = generation.incrementAndGet()
         surfaceHolder = holder
         currentUri = uri
@@ -190,6 +213,8 @@ class VideoRenderer(
         this.rotateMismatchEnabled = rotateMismatchEnabled
         this.rotateMismatchCw = rotateMismatchCw
         this.sharpnessMode = sharpnessMode
+        this.playOnce = playOnce
+        this.onPlaybackEnded = onPlaybackEnded
 
         val metrics = displayUtils.getScreenMetrics()
         val frame = holder.surfaceFrame
@@ -333,7 +358,7 @@ class VideoRenderer(
         ExoPlayer.Builder(context).build().apply {
             // Same-URI resume: start at last remembered position (0 = beginning).
             setMediaItem(MediaItem.fromUri(uri), startPositionMs.coerceAtLeast(0L))
-            repeatMode = Player.REPEAT_MODE_ONE
+            repeatMode = if (playOnce) Player.REPEAT_MODE_OFF else Player.REPEAT_MODE_ONE
             volume = 0f
         }
 
@@ -448,6 +473,7 @@ class VideoRenderer(
      */
     fun release() {
         intentionalRelease = true
+        onPlaybackEnded = null
         generation.incrementAndGet()
         val handler = glHandler
         val thread = glThread
@@ -477,6 +503,7 @@ class VideoRenderer(
      */
     suspend fun releaseSuspending() {
         intentionalRelease = true
+        onPlaybackEnded = null
         generation.incrementAndGet()
         val handler = glHandler
         val thread = glThread

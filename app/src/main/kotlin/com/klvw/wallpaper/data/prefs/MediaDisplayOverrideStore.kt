@@ -25,10 +25,12 @@ private val Context.mediaDisplayOverrideStore: DataStore<Preferences> by prefere
  *
  * [scaleMode]: [WallpaperScaleMode.prefValue]
  * [rotateMode]: `off` | `90` | `180` | `270` (fixed clockwise); null = global auto-rotate
+ * [playOnce]: video only — true/false overrides global "播完切换"; null = follow global
  */
 data class MediaDisplayOverride(
     val scaleMode: String? = null,
-    val rotateMode: String? = null
+    val rotateMode: String? = null,
+    val playOnce: Boolean? = null
 )
 
 /**
@@ -66,6 +68,17 @@ class MediaDisplayOverrideStore @Inject constructor(
             val map = parse(prefs[key].orEmpty()).toMutableMap()
             val normalized = normalizeRotateMode(rotateMode)
             val next = (map[fileUri] ?: MediaDisplayOverride()).copy(rotateMode = normalized)
+            if (next.isEmpty()) map.remove(fileUri) else map[fileUri] = next
+            prefs[key] = encode(map)
+        }
+    }
+
+    /** [playOnce]: null = follow global; true/false = force. */
+    suspend fun setPlayOnce(fileUri: String, playOnce: Boolean?) {
+        if (fileUri.isBlank()) return
+        context.mediaDisplayOverrideStore.edit { prefs ->
+            val map = parse(prefs[key].orEmpty()).toMutableMap()
+            val next = (map[fileUri] ?: MediaDisplayOverride()).copy(playOnce = playOnce)
             if (next.isEmpty()) map.remove(fileUri) else map[fileUri] = next
             prefs[key] = encode(map)
         }
@@ -139,10 +152,28 @@ class MediaDisplayOverrideStore @Inject constructor(
             if (fileUri.isNullOrBlank()) return null
             return normalizeRotateMode(overrides[fileUri]?.rotateMode)
         }
+
+        fun playOnceOverrideOf(
+            fileUri: String?,
+            overrides: Map<String, MediaDisplayOverride>
+        ): Boolean? {
+            if (fileUri.isNullOrBlank()) return null
+            return overrides[fileUri]?.playOnce
+        }
+
+        /** Per-file override > global. */
+        fun resolvePlayOnce(
+            fileUri: String?,
+            globalPlayOnce: Boolean,
+            overrides: Map<String, MediaDisplayOverride>
+        ): Boolean {
+            val ov = playOnceOverrideOf(fileUri, overrides)
+            return ov ?: globalPlayOnce
+        }
     }
 
     private fun MediaDisplayOverride.isEmpty(): Boolean =
-        scaleMode.isNullOrBlank() && rotateMode.isNullOrBlank()
+        scaleMode.isNullOrBlank() && rotateMode.isNullOrBlank() && playOnce == null
 
     private fun parse(json: String): Map<String, MediaDisplayOverride> {
         if (json.isBlank()) return emptyMap()
@@ -155,8 +186,18 @@ class MediaDisplayOverrideStore @Inject constructor(
                     val o = root.optJSONObject(uri) ?: continue
                     val scale = o.optString("scale").takeIf { it.isNotBlank() }
                     val rotate = normalizeRotateMode(o.optString("rotate").takeIf { it.isNotBlank() })
-                    if (scale != null || rotate != null) {
-                        put(uri, MediaDisplayOverride(scaleMode = scale, rotateMode = rotate))
+                    val playOnce = if (o.has("playOnce") && !o.isNull("playOnce")) {
+                        o.optBoolean("playOnce")
+                    } else null
+                    if (scale != null || rotate != null || playOnce != null) {
+                        put(
+                            uri,
+                            MediaDisplayOverride(
+                                scaleMode = scale,
+                                rotateMode = rotate,
+                                playOnce = playOnce
+                            )
+                        )
                     }
                 }
             }
@@ -172,6 +213,7 @@ class MediaDisplayOverrideStore @Inject constructor(
             val o = JSONObject()
             ov.scaleMode?.takeIf { it.isNotBlank() }?.let { o.put("scale", it) }
             ov.rotateMode?.takeIf { it.isNotBlank() }?.let { o.put("rotate", it) }
+            ov.playOnce?.let { o.put("playOnce", it) }
             if (o.length() > 0) root.put(uri, o)
         }
         return root.toString()

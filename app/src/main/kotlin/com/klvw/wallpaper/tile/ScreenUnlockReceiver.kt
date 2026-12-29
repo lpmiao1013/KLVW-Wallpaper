@@ -5,8 +5,10 @@ import android.content.Context
 import android.content.Intent
 import com.klvw.wallpaper.data.model.FolderType
 import com.klvw.wallpaper.data.model.WallpaperTarget
+import com.klvw.wallpaper.data.prefs.MediaDisplayOverrideStore
 import com.klvw.wallpaper.data.prefs.SettingsPreferences
 import com.klvw.wallpaper.data.prefs.ShuffleHistoryManager
+import com.klvw.wallpaper.data.prefs.shouldSuppressAutoAdvanceForPlayOnce
 import com.klvw.wallpaper.data.repository.FolderRepository
 import com.klvw.wallpaper.data.repository.WallpaperRepository
 import com.klvw.wallpaper.schedule.ScheduleManager
@@ -30,6 +32,7 @@ class ScreenUnlockReceiver : BroadcastReceiver() {
         fun timerManager(): WallpaperTimerManager
         fun shuffleHistoryManager(): ShuffleHistoryManager
         fun scheduleManager(): ScheduleManager
+        fun mediaDisplayOverrides(): MediaDisplayOverrideStore
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -43,11 +46,17 @@ class ScreenUnlockReceiver : BroadcastReceiver() {
                 val prefs = ep.prefs()
                 if (!prefs.appEnabled.first()) return@launch
 
+                val overrides = ep.mediaDisplayOverrides().overrides.first()
                 // Screen-level unlock: follow current media type + scheme priority.
-                val appliedHome = if (prefs.displayControlHome.first()) {
+                // Skip while current video has play-once (resume after that clip advances).
+                val appliedHome = if (prefs.displayControlHome.first() &&
+                    !shouldSuppressAutoAdvanceForPlayOnce(prefs, overrides, WallpaperTarget.HOME)
+                ) {
                     applyCurrentTypeForScreen(WallpaperTarget.HOME, ep)
                 } else false
-                val appliedLock = if (prefs.displayControlLock.first()) {
+                val appliedLock = if (prefs.displayControlLock.first() &&
+                    !shouldSuppressAutoAdvanceForPlayOnce(prefs, overrides, WallpaperTarget.LOCK)
+                ) {
                     applyCurrentTypeForScreen(WallpaperTarget.LOCK, ep)
                 } else false
 

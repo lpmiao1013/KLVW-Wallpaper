@@ -182,7 +182,7 @@ fun SettingsScreen(viewModel: WallpaperViewModel, popupViewModel: KLVWPopupViewM
             SettingsNavEntry(
                 icon = Icons.Default.Tune,
                 title = "基础设置",
-                subtitle = "适应模式、锐度、旋转、手势与动态壁纸",
+                subtitle = "适应模式、锐度、旋转、手势、视频播完切换与动态壁纸",
                 onClick = { subPage = SettingsSubPage.Basics }
             )
         }
@@ -339,6 +339,15 @@ private fun BasicsSettingsScreen(
                 subtitle = "需已启用 KLVW 动态壁纸；按优先级取文件夹（预设→时段→当前指定→默认）。部分桌面可能拦截触摸。",
                 checked = state.doubleTapEnabled,
                 onCheckedChange = { viewModel.setDoubleTapEnabled(it) }
+            )
+        }
+        SettingsSection(title = "视频播放") {
+            SettingToggle(
+                icon = Icons.Default.PlayArrow,
+                title = "视频播完切换",
+                subtitle = "开启后视频播到片尾再切下一条（压制解锁轮换与定时器）；单文件预览可覆盖。双击仍可立即切换。",
+                checked = state.videoPlayOnceEnabled,
+                onCheckedChange = { viewModel.setVideoPlayOnceEnabled(it) }
             )
         }
         SettingsSection(title = "动态壁纸") {

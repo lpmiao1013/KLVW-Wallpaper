@@ -49,7 +49,8 @@ private data class HomeCollectParams(
     val rotateOverride: String?,
     val rotateEn: Boolean,
     val rotateCw: Boolean,
-    val sharpness: String
+    val sharpness: String,
+    val playOnce: Boolean
 )
 
 @AndroidEntryPoint
@@ -206,17 +207,30 @@ class KLVWallpaperService : WallpaperService() {
                     combine(
                         prefs.homeWallpaperState,
                         prefs.wallpaperScaleMode,
-                        mediaDisplayOverrides.overrides
-                    ) { state, scale, ov -> Triple(state, scale, ov) },
+                        mediaDisplayOverrides.overrides,
+                        prefs.videoPlayOnceEnabled
+                    ) { state, scale, ov, playOnceGlobal ->
+                        arrayOf(state, scale, ov, playOnceGlobal)
+                    },
                     prefs.rotateMismatchEnabled,
                     prefs.rotateMismatchCw,
                     prefs.videoSharpnessMode
-                ) { triple, rotateEn, rotateCw, sharpness ->
-                    val (state, globalScale, ov) = triple
+                ) { pack, rotateEn, rotateCw, sharpness ->
+                    @Suppress("UNCHECKED_CAST")
+                    val state = pack[0] as Pair<String?, Boolean>
+                    val globalScale = pack[1] as String
+                    @Suppress("UNCHECKED_CAST")
+                    val ov = pack[2] as Map<String, com.klvw.wallpaper.data.prefs.MediaDisplayOverride>
+                    val playOnceGlobal = pack[3] as Boolean
                     val uri = state.first
                     val scale = MediaDisplayOverrideStore.resolveScalePref(uri, globalScale, ov)
                     val rotateOv = MediaDisplayOverrideStore.rotateOverrideOf(uri, ov)
-                    HomeCollectParams(uri, state.second, scale, rotateOv, rotateEn, rotateCw, sharpness)
+                    val playOnce = state.second && MediaDisplayOverrideStore.resolvePlayOnce(
+                        uri, playOnceGlobal, ov
+                    )
+                    HomeCollectParams(
+                        uri, state.second, scale, rotateOv, rotateEn, rotateCw, sharpness, playOnce
+                    )
                 }.collect { q ->
                     try {
                         resizeJob?.cancel()
@@ -252,7 +266,11 @@ class KLVWallpaperService : WallpaperService() {
                                 q.rotateOverride,
                                 q.rotateEn,
                                 q.rotateCw,
-                                sharpness
+                                sharpness,
+                                playOnce = q.playOnce,
+                                onPlaybackEnded = if (q.playOnce) {
+                                    { advanceAfterVideoEnded() }
+                                } else null
                             )
                         } else {
                             imageRenderer = EGLImageRenderer(applicationContext, displayUtils)
@@ -339,15 +357,31 @@ class KLVWallpaperService : WallpaperService() {
             advanceJob = scope.launch(Dispatchers.IO) {
                 try {
                     if (!prefs.appEnabled.first() || !prefs.doubleTapEnabled.first()) return@launch
-                    val type = if (useVideo) FolderType.VIDEO else FolderType.IMAGE
-                    val folderUri = scheduleManager.resolveFolderUri(WallpaperTarget.HOME, type)
-                        ?: return@launch
-                    val items = folderRepository.getItemsFromFolder(folderUri, type)
-                    val item = shuffleHistoryManager.pickNext(items, folderUri, type) ?: return@launch
-                    wallpaperRepository.setWallpaper(item, WallpaperTarget.HOME)
+                    advanceWallpaper(useVideo)
                 } catch (_: Throwable) {
                 }
             }
+        }
+
+        /** Advance after play-once video ended (same folder pick as double-tap). */
+        private fun advanceAfterVideoEnded() {
+            if (advanceJob?.isActive == true) return
+            advanceJob = scope.launch(Dispatchers.IO) {
+                try {
+                    if (!prefs.appEnabled.first()) return@launch
+                    advanceWallpaper(useVideo = true)
+                } catch (_: Throwable) {
+                }
+            }
+        }
+
+        private suspend fun advanceWallpaper(useVideo: Boolean) {
+            val type = if (useVideo) FolderType.VIDEO else FolderType.IMAGE
+            val folderUri = scheduleManager.resolveFolderUri(WallpaperTarget.HOME, type)
+                ?: return
+            val items = folderRepository.getItemsFromFolder(folderUri, type)
+            val item = shuffleHistoryManager.pickNext(items, folderUri, type) ?: return
+            wallpaperRepository.setWallpaper(item, WallpaperTarget.HOME)
         }
 
         override fun onSurfaceDestroyed(holder: SurfaceHolder) {

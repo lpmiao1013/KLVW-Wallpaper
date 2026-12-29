@@ -12,8 +12,10 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.service.wallpaper.WallpaperService
 import android.view.SurfaceHolder
+import com.klvw.wallpaper.data.model.FolderType
 import com.klvw.wallpaper.data.model.VideoSharpnessMode
 import com.klvw.wallpaper.data.model.WallpaperScaleMode
+import com.klvw.wallpaper.data.model.WallpaperTarget
 import com.klvw.wallpaper.data.prefs.MediaDisplayOverrideStore
 import com.klvw.wallpaper.data.prefs.SettingsPreferences
 import com.klvw.wallpaper.service.renderer.EGLImageRenderer
@@ -28,6 +30,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
@@ -39,7 +42,8 @@ private data class LockCollectParams(
     val rotateOverride: String?,
     val rotateEn: Boolean,
     val rotateCw: Boolean,
-    val sharpness: String
+    val sharpness: String,
+    val playOnce: Boolean
 )
 
 @AndroidEntryPoint
@@ -49,6 +53,10 @@ class KLVWallpaperServiceLock : WallpaperService() {
     @Inject lateinit var displayUtils: DisplayUtils
     @Inject lateinit var sharpnessLogStore: SharpnessLogStore
     @Inject lateinit var mediaDisplayOverrides: MediaDisplayOverrideStore
+    @Inject lateinit var folderRepository: com.klvw.wallpaper.data.repository.FolderRepository
+    @Inject lateinit var wallpaperRepository: com.klvw.wallpaper.data.repository.WallpaperRepository
+    @Inject lateinit var shuffleHistoryManager: com.klvw.wallpaper.data.prefs.ShuffleHistoryManager
+    @Inject lateinit var scheduleManager: com.klvw.wallpaper.schedule.ScheduleManager
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -73,6 +81,7 @@ class KLVWallpaperServiceLock : WallpaperService() {
         private var forceIconColor: String = "auto"
         private var computedWallpaperColors: WallpaperColors? = null
         private var resizeJob: Job? = null
+        private var advanceJob: Job? = null
         private var lastSurfaceW = 0
         private var lastSurfaceH = 0
         @Volatile private var lastUri: String? = null
@@ -190,17 +199,30 @@ class KLVWallpaperServiceLock : WallpaperService() {
                     combine(
                         prefs.lockWallpaperState,
                         prefs.wallpaperScaleMode,
-                        mediaDisplayOverrides.overrides
-                    ) { state, scale, ov -> Triple(state, scale, ov) },
+                        mediaDisplayOverrides.overrides,
+                        prefs.videoPlayOnceEnabled
+                    ) { state, scale, ov, playOnceGlobal ->
+                        arrayOf(state, scale, ov, playOnceGlobal)
+                    },
                     prefs.rotateMismatchEnabled,
                     prefs.rotateMismatchCw,
                     prefs.videoSharpnessMode
-                ) { triple, rotateEn, rotateCw, sharpness ->
-                    val (state, globalScale, ov) = triple
+                ) { pack, rotateEn, rotateCw, sharpness ->
+                    @Suppress("UNCHECKED_CAST")
+                    val state = pack[0] as Pair<String?, Boolean>
+                    val globalScale = pack[1] as String
+                    @Suppress("UNCHECKED_CAST")
+                    val ov = pack[2] as Map<String, com.klvw.wallpaper.data.prefs.MediaDisplayOverride>
+                    val playOnceGlobal = pack[3] as Boolean
                     val uri = state.first
                     val scale = MediaDisplayOverrideStore.resolveScalePref(uri, globalScale, ov)
                     val rotateOv = MediaDisplayOverrideStore.rotateOverrideOf(uri, ov)
-                    LockCollectParams(uri, state.second, scale, rotateOv, rotateEn, rotateCw, sharpness)
+                    val playOnce = state.second && MediaDisplayOverrideStore.resolvePlayOnce(
+                        uri, playOnceGlobal, ov
+                    )
+                    LockCollectParams(
+                        uri, state.second, scale, rotateOv, rotateEn, rotateCw, sharpness, playOnce
+                    )
                 }.collect { q ->
                     try {
                         resizeJob?.cancel()
@@ -236,7 +258,11 @@ class KLVWallpaperServiceLock : WallpaperService() {
                                 q.rotateOverride,
                                 q.rotateEn,
                                 q.rotateCw,
-                                sharpness
+                                sharpness,
+                                playOnce = q.playOnce,
+                                onPlaybackEnded = if (q.playOnce) {
+                                    { advanceAfterVideoEnded() }
+                                } else null
                             )
                         } else {
                             imageRenderer = EGLImageRenderer(applicationContext, displayUtils)
@@ -304,10 +330,29 @@ class KLVWallpaperServiceLock : WallpaperService() {
             }
         }
 
+        private fun advanceAfterVideoEnded() {
+            if (advanceJob?.isActive == true) return
+            advanceJob = scope.launch(Dispatchers.IO) {
+                try {
+                    if (!prefs.appEnabled.first()) return@launch
+                    val folderUri = scheduleManager.resolveFolderUri(
+                        WallpaperTarget.LOCK, FolderType.VIDEO
+                    ) ?: return@launch
+                    val items = folderRepository.getItemsFromFolder(folderUri, FolderType.VIDEO)
+                    val item = shuffleHistoryManager.pickNext(items, folderUri, FolderType.VIDEO)
+                        ?: return@launch
+                    wallpaperRepository.setWallpaper(item, WallpaperTarget.LOCK)
+                } catch (_: Throwable) {
+                }
+            }
+        }
+
         override fun onSurfaceDestroyed(holder: SurfaceHolder) {
             super.onSurfaceDestroyed(holder)
             try { unregisterReceiver(screenOffReceiver) } catch (_: Exception) {}
             try { unregisterReceiver(userStartReceiver) } catch (_: Exception) {}
+            advanceJob?.cancel()
+            advanceJob = null
             collectorJob?.cancel()
             collectorJob = null
             resizeJob?.cancel()
@@ -322,6 +367,8 @@ class KLVWallpaperServiceLock : WallpaperService() {
             super.onDestroy()
             try { unregisterReceiver(screenOffReceiver) } catch (_: Exception) {}
             try { unregisterReceiver(userStartReceiver) } catch (_: Exception) {}
+            advanceJob?.cancel()
+            advanceJob = null
             collectorJob?.cancel()
             collectorJob = null
             resizeJob?.cancel()

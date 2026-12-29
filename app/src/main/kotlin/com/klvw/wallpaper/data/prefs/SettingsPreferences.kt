@@ -87,6 +87,8 @@ class SettingsPreferences @Inject constructor(
         val QUICK_SET_WATCH_PRESET_ID = stringPreferencesKey("quick_set_watch_preset_id")
         // Double-tap on home live wallpaper to advance
         val DOUBLE_TAP_ENABLED = booleanPreferencesKey("double_tap_enabled")
+        /** Global: when true, videos play once then advance (per-file override can force). */
+        val VIDEO_PLAY_ONCE_ENABLED = booleanPreferencesKey("video_play_once_enabled")
         // Display Control (on-unlock wallpaper cycling) — screen-level; follows current media type.
         val DISPLAY_CONTROL_HOME = booleanPreferencesKey("display_control_home")
         val DISPLAY_CONTROL_LOCK = booleanPreferencesKey("display_control_lock")
@@ -315,6 +317,9 @@ class SettingsPreferences @Inject constructor(
     val popupScaleTimer: Flow<Boolean> = context.dataStore.data.map { it[Keys.POPUP_SCALE_TIMER] ?: true }.distinctUntilChanged()
     val popupScaleFolderSelectAll: Flow<Boolean> = context.dataStore.data.map { it[Keys.POPUP_SCALE_FOLDER_SELECT_ALL] ?: true }.distinctUntilChanged()
     val doubleTapEnabled: Flow<Boolean> = context.dataStore.data.map { it[Keys.DOUBLE_TAP_ENABLED] ?: false }.distinctUntilChanged()
+    val videoPlayOnceEnabled: Flow<Boolean> = context.dataStore.data
+        .map { it[Keys.VIDEO_PLAY_ONCE_ENABLED] ?: false }
+        .distinctUntilChanged()
     /** Screen-level unlock rotate (follows current media type). Legacy image|video OR-migrated. */
     val displayControlHome: Flow<Boolean> = context.dataStore.data.map { p ->
         p[Keys.DISPLAY_CONTROL_HOME]
@@ -641,6 +646,10 @@ class SettingsPreferences @Inject constructor(
 
     suspend fun setDoubleTapEnabled(enabled: Boolean) {
         context.dataStore.edit { it[Keys.DOUBLE_TAP_ENABLED] = enabled }
+    }
+
+    suspend fun setVideoPlayOnceEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.VIDEO_PLAY_ONCE_ENABLED] = enabled }
     }
 
     suspend fun setDisplayControlResetHomeTimer(enabled: Boolean) {
