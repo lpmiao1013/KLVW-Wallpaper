@@ -262,9 +262,10 @@ class KLVWallpaperServiceLock : WallpaperService() {
                 }.collect { q ->
                     try {
                         resizeJob?.cancel()
-                        // Await video GL teardown before image EGL binds the same Surface.
-                        releaseRenderersSuspending()
-                        val uri = q.uri ?: return@collect
+                        val uri = q.uri ?: run {
+                            releaseRenderersSuspending()
+                            return@collect
+                        }
                         isVideo = q.isVideo
                         val mode = WallpaperScaleMode.fromPref(q.scale)
                         val sharpness = VideoSharpnessMode.fromPref(q.sharpness)
@@ -287,47 +288,65 @@ class KLVWallpaperServiceLock : WallpaperService() {
                             val useGrid = ImageGrid.isEnabled(q.videoGridMode) &&
                                 q.videoGridCells.isNotEmpty()
                             if (useGrid) {
-                                val gridOk = withContext(Dispatchers.IO) {
-                                    try {
-                                        videoGridRenderer = VideoGridRenderer(
-                                            applicationContext, displayUtils
+                                val swapped = videoGridRenderer?.tryUpdateCells(
+                                    cellUris = q.videoGridCells,
+                                    gridSize = q.videoGridSize,
+                                    scaleMode = mode,
+                                    rotateMismatchEnabled = q.rotateEn,
+                                    rotateMismatchCw = q.rotateCw,
+                                    sharpnessMode = sharpness,
+                                    overrides = q.overrides
+                                ) == true
+                                if (swapped) {
+                                    try { videoRenderer?.releaseSuspending() } catch (_: Throwable) {}
+                                    videoRenderer = null
+                                    try { imageRenderer?.release() } catch (_: Throwable) {}
+                                    imageRenderer = null
+                                } else {
+                                    releaseRenderersSuspending()
+                                    val gridOk = withContext(Dispatchers.IO) {
+                                        try {
+                                            videoGridRenderer = VideoGridRenderer(
+                                                applicationContext, displayUtils
+                                            )
+                                            videoGridRenderer!!.load(
+                                                cellUris = q.videoGridCells,
+                                                gridSize = q.videoGridSize,
+                                                holder = holder,
+                                                scaleMode = mode,
+                                                rotateMismatchEnabled = q.rotateEn,
+                                                rotateMismatchCw = q.rotateCw,
+                                                sharpnessMode = sharpness,
+                                                overrides = q.overrides
+                                            )
+                                            true
+                                        } catch (_: Throwable) {
+                                            try { videoGridRenderer?.release() } catch (_: Throwable) {}
+                                            videoGridRenderer = null
+                                            false
+                                        }
+                                    }
+                                    if (!gridOk) {
+                                        videoRenderer = VideoRenderer(
+                                            applicationContext, displayUtils, sharpnessLogStore
                                         )
-                                        videoGridRenderer!!.load(
-                                            cellUris = q.videoGridCells,
-                                            gridSize = q.videoGridSize,
-                                            holder = holder,
-                                            scaleMode = mode,
-                                            rotateMismatchEnabled = q.rotateEn,
-                                            rotateMismatchCw = q.rotateCw,
-                                            sharpnessMode = sharpness,
-                                            overrides = q.overrides
+                                        videoRenderer!!.load(
+                                            Uri.parse(uri),
+                                            holder,
+                                            mode,
+                                            q.rotateOverride,
+                                            q.rotateEn,
+                                            q.rotateCw,
+                                            sharpness,
+                                            playOnce = q.playOnce,
+                                            onPlaybackEnded = if (q.playOnce) {
+                                                { advanceAfterVideoEnded() }
+                                            } else null
                                         )
-                                        true
-                                    } catch (_: Throwable) {
-                                        try { videoGridRenderer?.release() } catch (_: Throwable) {}
-                                        videoGridRenderer = null
-                                        false
                                     }
                                 }
-                                if (!gridOk) {
-                                    videoRenderer = VideoRenderer(
-                                        applicationContext, displayUtils, sharpnessLogStore
-                                    )
-                                    videoRenderer!!.load(
-                                        Uri.parse(uri),
-                                        holder,
-                                        mode,
-                                        q.rotateOverride,
-                                        q.rotateEn,
-                                        q.rotateCw,
-                                        sharpness,
-                                        playOnce = q.playOnce,
-                                        onPlaybackEnded = if (q.playOnce) {
-                                            { advanceAfterVideoEnded() }
-                                        } else null
-                                    )
-                                }
                             } else {
+                                releaseRenderersSuspending()
                                 videoRenderer = VideoRenderer(
                                     applicationContext, displayUtils, sharpnessLogStore
                                 )
@@ -346,6 +365,7 @@ class KLVWallpaperServiceLock : WallpaperService() {
                                 )
                             }
                         } else {
+                            releaseRenderersSuspending()
                             imageRenderer = EGLImageRenderer(applicationContext, displayUtils)
                             imageRenderer!!.load(
                                 Uri.parse(uri),
