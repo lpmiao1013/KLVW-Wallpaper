@@ -2,7 +2,6 @@ package com.klvw.wallpaper.service.renderer
 
 import android.content.Context
 import android.graphics.SurfaceTexture
-import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.opengl.EGL14
 import android.opengl.EGLConfig
@@ -17,10 +16,12 @@ import android.os.HandlerThread
 import android.util.Log
 import android.view.Surface
 import android.view.SurfaceHolder
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import com.klvw.wallpaper.data.model.ImageGrid
 import com.klvw.wallpaper.data.model.VideoSharpnessMode
 import com.klvw.wallpaper.data.model.WallpaperScaleMode
@@ -41,6 +42,9 @@ import kotlinx.coroutines.withContext
 /**
  * Multi-cell video wallpaper: N ExoPlayers → N OES SurfaceTextures → one GLES composite.
  * Falls through to caller (single [VideoRenderer]) if EGL/player setup fails.
+ *
+ * Memory note: each cell opens a HW decoder. We keep per-cell OES buffers at (or below)
+ * cell pixel size and stagger prepare, otherwise 4×1080p often triggers LMK / process kill.
  */
 class VideoGridRenderer(
     private val context: Context,
@@ -99,6 +103,8 @@ class VideoGridRenderer(
 
     companion object {
         private const val TAG = "KLVW-VideoGrid"
+        /** Delay between starting each cell's decoder to flatten CMA/LMK peaks. */
+        private const val STAGGER_MS = 120L
 
         private val EXTRA_ROTATE_90_CW = floatArrayOf(
             0f, -1f, 0f, 0f,
@@ -165,11 +171,8 @@ class VideoGridRenderer(
         screenW = if (frame.width() > 0) frame.width() else metrics.widthPx
         screenH = if (frame.height() > 0) frame.height() else metrics.heightPx
 
-        cells = resolved.map { uriStr ->
-            val uri = Uri.parse(uriStr)
-            val probed = probeDisplaySize(uri)
-            Cell(uri = uri, videoW = probed.first, videoH = probed.second)
-        }
+        // Defer MediaMetadataRetriever probes — N×probe at once spikes memory before decoders.
+        cells = resolved.map { uriStr -> Cell(uri = Uri.parse(uriStr)) }
 
         val thread = HandlerThread("KLVW-VideoGridGL").also { it.start() }
         glThread = thread
@@ -185,12 +188,25 @@ class VideoGridRenderer(
                 setupGlProgramOnly()
                 val cellW = (screenW / cols).coerceAtLeast(1)
                 val cellH = (screenH / rows).coerceAtLeast(1)
-                for (cell in cells) {
+                val (bufW, bufH) = resolveOesBufferSize(sharpnessMode, cellW, cellH)
+                Log.i(
+                    TAG,
+                    "grid ${cols}x${rows} egl=${screenW}x${screenH} cell=${cellW}x${cellH} oes=${bufW}x${bufH}"
+                )
+                cells.forEachIndexed { index, cell ->
+                    if (gen != generation.get()) return@post
+                    if (index > 0) {
+                        // Stagger codec alloc — opening 4 HW decoders in one shot often LMKs.
+                        try {
+                            Thread.sleep(STAGGER_MS)
+                        } catch (_: InterruptedException) {
+                        }
+                    }
                     if (gen != generation.get()) return@post
                     cell.rotateDegreesCw = MediaDisplayOverrideStore.resolveRotateDegreesCw(
                         MediaDisplayOverrideStore.rotateOverrideOf(cell.uri.toString(), overrides),
-                        cell.videoW,
-                        cell.videoH,
+                        cell.videoW.coerceAtLeast(1),
+                        cell.videoH.coerceAtLeast(1),
                         cellW,
                         cellH,
                         rotateMismatchEnabled,
@@ -213,10 +229,6 @@ class VideoGridRenderer(
                         GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE
                     )
                     val st = SurfaceTexture(cell.texId).also { cell.surfaceTexture = it }
-                    val (bufW, bufH) = resolveOesBufferSize(
-                        sharpnessMode, cell.videoW, cell.videoH, cellW, cellH,
-                        metrics.widthPx, metrics.heightPx
-                    )
                     st.setDefaultBufferSize(bufW, bufH)
                     st.setOnFrameAvailableListener({
                         cell.frameAvailable.set(true)
@@ -224,11 +236,22 @@ class VideoGridRenderer(
                         handler.post { if (gen == generation.get()) drainAndDraw() }
                     }, handler)
                     cell.decoderSurface = Surface(st)
-                    val exo = ExoPlayer.Builder(context).build().apply {
-                        setMediaItem(MediaItem.fromUri(cell.uri), 0L)
-                        repeatMode = Player.REPEAT_MODE_ONE
-                        volume = 0f
+                    val selector = DefaultTrackSelector(context).apply {
+                        parameters = buildUponParameters()
+                            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
+                            // Prefer lower ladder tracks when available; local single-track still
+                            // benefits from smaller OES + staggered start above.
+                            .setMaxVideoSize(bufW, bufH)
+                            .build()
                     }
+                    val exo = ExoPlayer.Builder(context)
+                        .setTrackSelector(selector)
+                        .build()
+                        .apply {
+                            setMediaItem(MediaItem.fromUri(cell.uri), 0L)
+                            repeatMode = Player.REPEAT_MODE_ONE
+                            volume = 0f
+                        }
                     exo.setVideoSurface(cell.decoderSurface)
                     exo.addListener(object : Player.Listener {
                         override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -257,7 +280,6 @@ class VideoGridRenderer(
                     cell.player = exo
                 }
                 usingGlPath = true
-                Log.i(TAG, "grid ${cols}x${rows} cells=${cells.size} egl=${screenW}x${screenH}")
             } catch (t: Throwable) {
                 err = t
                 Log.e(TAG, "grid setup failed", t)
@@ -266,38 +288,33 @@ class VideoGridRenderer(
                 done.countDown()
             }
         }
-        done.await(15, java.util.concurrent.TimeUnit.SECONDS)
+        done.await(20, java.util.concurrent.TimeUnit.SECONDS)
         if (err != null || !usingGlPath) {
             release()
             throw IllegalStateException("VideoGridRenderer setup failed", err)
         }
     }
 
+    /**
+     * Per-cell OES buffer: never exceed cell pixels, and clamp long-edge by sharpness.
+     * QUALITY must not request full 1080p×N — that path LMKs on many phones.
+     */
     private fun resolveOesBufferSize(
         mode: VideoSharpnessMode,
-        vw: Int,
-        vh: Int,
-        sw: Int,
-        sh: Int,
-        dw: Int,
-        dh: Int
+        cellW: Int,
+        cellH: Int
     ): Pair<Int, Int> {
-        val surfaceW = sw.coerceAtLeast(1)
-        val surfaceH = sh.coerceAtLeast(1)
-        val videoOk = vw > 0 && vh > 0
-        return when (mode) {
-            VideoSharpnessMode.POWER -> surfaceW to surfaceH
-            VideoSharpnessMode.STANDARD -> {
-                // Cap OES buffer to cell size to limit multi-decoder memory.
-                if (videoOk) minOf(vw, surfaceW * 2).coerceAtLeast(1) to
-                    minOf(vh, surfaceH * 2).coerceAtLeast(1)
-                else surfaceW to surfaceH
-            }
-            VideoSharpnessMode.QUALITY -> {
-                if (videoOk) max(vw, surfaceW) to max(vh, surfaceH)
-                else max(surfaceW, dw / cols) to max(surfaceH, dh / rows)
-            }
+        val cw = cellW.coerceAtLeast(1)
+        val ch = cellH.coerceAtLeast(1)
+        val maxEdge = when (mode) {
+            VideoSharpnessMode.POWER -> 540
+            VideoSharpnessMode.STANDARD -> 720
+            VideoSharpnessMode.QUALITY -> 960
         }
+        val longEdge = max(cw, ch)
+        if (longEdge <= maxEdge) return cw to ch
+        val scale = maxEdge.toFloat() / longEdge.toFloat()
+        return max(1, (cw * scale).toInt()) to max(1, (ch * scale).toInt())
     }
 
     fun pause() = glHandler?.post {
@@ -636,17 +653,4 @@ class VideoGridRenderer(
         return p
     }
 
-    private fun probeDisplaySize(uri: Uri): Pair<Int, Int> {
-        return try {
-            MediaMetadataRetriever().use { r ->
-                r.setDataSource(context, uri)
-                val w = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
-                val h = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
-                val rot = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
-                if (rot == 90 || rot == 270) h to w else w to h
-            }
-        } catch (_: Exception) {
-            0 to 0
-        }
-    }
 }

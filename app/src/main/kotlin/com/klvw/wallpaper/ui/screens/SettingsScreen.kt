@@ -1825,7 +1825,7 @@ private fun VideoGridSettingsSection(viewModel: WallpaperViewModel) {
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Text(
-            "桌面 / 锁屏各自开关。开启后从该屏视频文件夹选出 N 格同屏播放；定时器、解锁、立即更换、双击（桌面）换整组。设备解码能力不足时会回退为单路视频。",
+            "桌面 / 锁屏各自开关。开启后从该屏视频文件夹选出 N 格同屏播放（每格按格子尺寸限缓冲，减轻多路解码压力）；定时器、解锁、立即更换、双击（桌面）换整组。解码/内存不足时会回退为单路视频。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
