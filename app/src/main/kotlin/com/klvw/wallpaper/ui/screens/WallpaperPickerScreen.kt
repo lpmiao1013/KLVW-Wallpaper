@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import com.klvw.wallpaper.data.model.FolderType
+import com.klvw.wallpaper.data.model.ImageGrid
 import com.klvw.wallpaper.data.model.WallpaperItem
 import com.klvw.wallpaper.data.model.WallpaperTarget
 import com.klvw.wallpaper.service.renderer.VideoPlaybackPositions
@@ -122,7 +123,30 @@ fun WallpaperPickerScreen(viewModel: WallpaperViewModel) {
     val folders = if (state.mediaTab == MediaTab.VIDEO) state.videoFolders else state.imageFolders
     var folderMenuExpanded by remember { mutableStateOf(false) }
     var previewItem by remember { mutableStateOf<WallpaperItem?>(null) }
-    val onItemClick = remember(viewModel) { { item: WallpaperItem -> viewModel.selectItem(item) } }
+    val gridModeForTarget = when (state.target) {
+        WallpaperTarget.LOCK -> state.lockImageGridMode
+        else -> state.homeImageGridMode
+    }
+    val gridSizeForTarget = when (state.target) {
+        WallpaperTarget.LOCK -> state.lockImageGridSize
+        else -> state.homeImageGridSize
+    }
+    val gridCellsForTarget = when (state.target) {
+        WallpaperTarget.LOCK -> state.lockImageGridCellUris
+        else -> state.homeImageGridCellUris
+    }
+    val imageGridActive = state.mediaTab == MediaTab.IMAGE && ImageGrid.isEnabled(gridModeForTarget)
+    val imageGridManual = imageGridActive && gridModeForTarget == ImageGrid.MODE_MANUAL
+    val onItemClick = remember(viewModel, imageGridManual) {
+        { item: WallpaperItem ->
+            if (imageGridManual) {
+                viewModel.toggleImageGridCell(item.uri.toString())
+                viewModel.selectItem(item)
+            } else {
+                viewModel.selectItem(item)
+            }
+        }
+    }
     val onDeleteItem = remember(viewModel) { { item: WallpaperItem -> viewModel.removeStaticImage(item.uri) } }
     val appliedUri = when (state.target) {
         WallpaperTarget.LOCK -> state.lockAppliedUri
@@ -279,6 +303,72 @@ fun WallpaperPickerScreen(viewModel: WallpaperViewModel) {
             }
         }
 
+        // Image grid fill mode — only when this screen's grid is enabled (image tab).
+        if (imageGridActive) {
+            val screenLabel = when (state.target) {
+                WallpaperTarget.LOCK -> "锁屏"
+                WallpaperTarget.BOTH -> "双屏"
+                else -> "桌面"
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(SurfaceGlass)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    "$screenLabel 图片宫格 · ${gridSizeForTarget}格",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = gridModeForTarget == ImageGrid.MODE_AUTO,
+                        onClick = {
+                            val t = if (state.target == WallpaperTarget.LOCK) {
+                                WallpaperTarget.LOCK
+                            } else {
+                                WallpaperTarget.HOME
+                            }
+                            viewModel.setImageGridMode(t, ImageGrid.MODE_AUTO)
+                        },
+                        enabled = tabsEnabled && state.target != WallpaperTarget.BOTH,
+                        label = { Text("自动随机") }
+                    )
+                    FilterChip(
+                        selected = gridModeForTarget == ImageGrid.MODE_MANUAL,
+                        onClick = {
+                            val t = if (state.target == WallpaperTarget.LOCK) {
+                                WallpaperTarget.LOCK
+                            } else {
+                                WallpaperTarget.HOME
+                            }
+                            viewModel.setImageGridMode(t, ImageGrid.MODE_MANUAL)
+                        },
+                        enabled = tabsEnabled && state.target != WallpaperTarget.BOTH,
+                        label = { Text("手动选择") }
+                    )
+                }
+                if (imageGridManual) {
+                    val need = ImageGrid.cellCount(gridSizeForTarget)
+                    Text(
+                        "已选 ${gridCellsForTarget.size}/$need（点缩略图勾选；不足格将从文件夹补齐，允许重复）",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (state.target == WallpaperTarget.BOTH) {
+                    Text(
+                        "双屏时请分别切到桌面/锁屏设置宫格填格方式。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
         // Media grid / loading / empty state
         when {
             state.isLoadingPreview -> {
@@ -337,11 +427,16 @@ fun WallpaperPickerScreen(viewModel: WallpaperViewModel) {
                 ) {
                     items(state.previewItems, key = { it.uri.toString() }) { item ->
                         val itemUri = item.uri.toString()
+                        val selected = if (imageGridManual) {
+                            itemUri in gridCellsForTarget
+                        } else {
+                            item.uri == state.selectedItem?.uri
+                        }
                         MediaThumbnail(
                             item = item,
-                            isSelected = item.uri == state.selectedItem?.uri,
+                            isSelected = selected,
                             isApplied = appliedUri != null && itemUri == appliedUri,
-                            onClick = remember(item.uri) { { onItemClick(item) } },
+                            onClick = remember(item.uri, imageGridManual) { { onItemClick(item) } },
                             onLongClick = remember(item.uri) { { previewItem = item } },
                             onDelete = if (state.mediaTab == MediaTab.STATIC) {
                                 remember(item.uri) { { onDeleteItem(item) } }
@@ -399,13 +494,19 @@ fun WallpaperPickerScreen(viewModel: WallpaperViewModel) {
                 Button(
                     onClick = { viewModel.setWallpaper() },
                     modifier = Modifier.weight(1f),
-                    enabled = state.selectedItem != null && !state.isLoading,
+                    enabled = !state.isLoading && (
+                        imageGridActive || state.selectedItem != null
+                    ),
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     if (state.isLoading) {
                         CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                     } else {
-                        Text("设为壁纸", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            if (imageGridActive) "应用宫格" else "设为壁纸",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }

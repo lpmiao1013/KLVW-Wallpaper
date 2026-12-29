@@ -51,7 +51,9 @@ import com.klvw.wallpaper.tile.PujieWatchFacePreset
 import com.klvw.wallpaper.wear.WatchPopupItem
 import com.klvw.wallpaper.wear.toWatchJsonString
 import com.klvw.wallpaper.tile.PujieWatchFacePreset.Companion.toJsonString
+import com.klvw.wallpaper.data.model.ImageGrid
 import com.klvw.wallpaper.data.model.VideoSharpnessMode
+import com.klvw.wallpaper.data.model.WallpaperTarget
 import com.klvw.wallpaper.ui.theme.SurfaceGlass
 import com.klvw.wallpaper.ui.viewmodel.WallpaperViewModel
 
@@ -340,6 +342,9 @@ private fun BasicsSettingsScreen(
                 checked = state.doubleTapEnabled,
                 onCheckedChange = { viewModel.setDoubleTapEnabled(it) }
             )
+        }
+        SettingsSection(title = "图片宫格") {
+            ImageGridSettingsSection(viewModel = viewModel)
         }
         SettingsSection(title = "视频播放") {
             SettingToggle(
@@ -1770,6 +1775,79 @@ private fun TimerControlSettingsSection(popupViewModel: KLVWPopupViewModel) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+
+@Composable
+private fun ImageGridSettingsSection(viewModel: WallpaperViewModel) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f))
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Text(
+            "桌面 / 锁屏各自开关。开启后，对该屏解析到的图片文件夹做 N 格拼装；定时器、解锁、双击换整组。视频不受影响。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        ImageGridScreenRow(
+            title = "桌面宫格",
+            mode = state.homeImageGridMode,
+            size = state.homeImageGridSize,
+            onMode = { viewModel.setImageGridMode(WallpaperTarget.HOME, it) },
+            onSize = { viewModel.setImageGridSize(WallpaperTarget.HOME, it) }
+        )
+        HorizontalDivider(thickness = 0.5.dp)
+        ImageGridScreenRow(
+            title = "锁屏宫格",
+            mode = state.lockImageGridMode,
+            size = state.lockImageGridSize,
+            onMode = { viewModel.setImageGridMode(WallpaperTarget.LOCK, it) },
+            onSize = { viewModel.setImageGridSize(WallpaperTarget.LOCK, it) }
+        )
+    }
+}
+
+@Composable
+private fun ImageGridScreenRow(
+    title: String,
+    mode: String,
+    size: Int,
+    onMode: (String) -> Unit,
+    onSize: (Int) -> Unit
+) {
+    val enabled = ImageGrid.isEnabled(mode)
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(title, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+            Switch(
+                checked = enabled,
+                onCheckedChange = { on ->
+                    onMode(if (on) ImageGrid.MODE_AUTO else ImageGrid.MODE_OFF)
+                },
+                modifier = Modifier.height(24.dp)
+            )
+        }
+        if (enabled) {
+            Text("格数", style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(4 to "4格(2×2)", 6 to "6格(2×3)", 8 to "8格(2×4)").forEach { (value, label) ->
+                    FilterChip(
+                        selected = size == value,
+                        onClick = { onSize(value) },
+                        label = { Text(label) }
+                    )
+                }
+            }
+        }
+    }
+}
 
 @Composable
 private fun WallpaperDisplaySection(

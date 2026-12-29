@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <cache-path name="tasker_tasks" path="." />
+    <cache-path name="grid_collage" path="grid_collage/" />
     <files-path name="aer_vault" path="aer/" />
 </paths>

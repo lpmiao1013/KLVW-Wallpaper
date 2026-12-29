@@ -30,6 +30,7 @@ class TimerActionReceiver : BroadcastReceiver() {
         fun wallpaperRepository(): WallpaperRepository
         fun shuffleHistoryManager(): ShuffleHistoryManager
         fun scheduleManager(): ScheduleManager
+        fun imageGridApplier(): com.klvw.wallpaper.data.repository.ImageGridApplier
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -56,7 +57,8 @@ class TimerActionReceiver : BroadcastReceiver() {
                         applyChangeNow(
                             key, ep.prefs(),
                             ep.folderRepository(), ep.wallpaperRepository(),
-                            ep.shuffleHistoryManager(), ep.scheduleManager()
+                            ep.shuffleHistoryManager(), ep.scheduleManager(),
+                            ep.imageGridApplier()
                         )
                     }
                     else -> {
@@ -126,7 +128,8 @@ class TimerActionReceiver : BroadcastReceiver() {
             folderRepository: FolderRepository,
             wallpaperRepository: WallpaperRepository,
             shuffleHistoryManager: ShuffleHistoryManager,
-            scheduleManager: ScheduleManager
+            scheduleManager: ScheduleManager,
+            imageGridApplier: com.klvw.wallpaper.data.repository.ImageGridApplier? = null
         ) {
             val screen = WallpaperTimerManager.normalizeKey(key)
             val target = when (screen) {
@@ -138,6 +141,7 @@ class TimerActionReceiver : BroadcastReceiver() {
                 else -> prefs.homeIsVideo.first()
             }
             val type = if (isVideo) FolderType.VIDEO else FolderType.IMAGE
+            if (type == FolderType.IMAGE && imageGridApplier?.tryAdvance(target) == true) return
             val folderUri = scheduleManager.resolveFolderUri(target, type) ?: return
             val items = folderRepository.getItemsFromFolder(folderUri, type)
             val item = shuffleHistoryManager.pickNext(items, folderUri, type) ?: return

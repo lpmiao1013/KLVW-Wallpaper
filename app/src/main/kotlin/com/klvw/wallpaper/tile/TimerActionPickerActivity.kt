@@ -12,6 +12,7 @@ import androidx.lifecycle.lifecycleScope
 import com.klvw.wallpaper.data.prefs.SettingsPreferences
 import com.klvw.wallpaper.data.prefs.ShuffleHistoryManager
 import com.klvw.wallpaper.data.repository.FolderRepository
+import com.klvw.wallpaper.data.repository.ImageGridApplier
 import com.klvw.wallpaper.data.repository.WallpaperRepository
 import com.klvw.wallpaper.schedule.ScheduleManager
 import com.klvw.wallpaper.ui.theme.KLVWTheme
@@ -28,6 +29,7 @@ class TimerActionPickerActivity : ComponentActivity() {
     @Inject lateinit var wallpaperRepository: WallpaperRepository
     @Inject lateinit var shuffleHistoryManager: ShuffleHistoryManager
     @Inject lateinit var scheduleManager: ScheduleManager
+    @Inject lateinit var imageGridApplier: ImageGridApplier
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -54,7 +56,7 @@ class TimerActionPickerActivity : ComponentActivity() {
                             if (action == TimerStatusNotificationHelper.VALUE_CHANGE_NOW) {
                                 TimerActionReceiver.applyChangeNow(
                                     key, prefs, folderRepository, wallpaperRepository,
-                                    shuffleHistoryManager, scheduleManager
+                                    shuffleHistoryManager, scheduleManager, imageGridApplier
                                 )
                             } else {
                                 TimerActionReceiver.applyAction(action, key, timerManager, prefs)

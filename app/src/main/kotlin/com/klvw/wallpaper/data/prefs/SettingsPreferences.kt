@@ -164,6 +164,16 @@ class SettingsPreferences @Inject constructor(
         val FOLDER_HIDE_MODE = booleanPreferencesKey("folder_hide_mode")
         // After About 8-tap: show marked folders even while hide mode is on.
         val SHOW_HIDDEN_FOLDERS = booleanPreferencesKey("show_hidden_folders")
+        // Image grid collage — per screen; not a scheme layer.
+        /** off | auto | manual */
+        val HOME_IMAGE_GRID_MODE = stringPreferencesKey("home_image_grid_mode")
+        val LOCK_IMAGE_GRID_MODE = stringPreferencesKey("lock_image_grid_mode")
+        /** 4 | 6 | 8 */
+        val HOME_IMAGE_GRID_SIZE = intPreferencesKey("home_image_grid_size")
+        val LOCK_IMAGE_GRID_SIZE = intPreferencesKey("lock_image_grid_size")
+        /** JSON string array of cell content URIs (manual / last applied). */
+        val HOME_IMAGE_GRID_CELL_URIS = stringPreferencesKey("home_image_grid_cell_uris")
+        val LOCK_IMAGE_GRID_CELL_URIS = stringPreferencesKey("lock_image_grid_cell_uris")
     }
 
     // Raw flows — distinctUntilChanged so writes to unrelated keys don't trigger re-emission
@@ -320,6 +330,40 @@ class SettingsPreferences @Inject constructor(
     val videoPlayOnceEnabled: Flow<Boolean> = context.dataStore.data
         .map { it[Keys.VIDEO_PLAY_ONCE_ENABLED] ?: false }
         .distinctUntilChanged()
+    /** Image grid mode for home: off | auto | manual. */
+    val homeImageGridMode: Flow<String> = context.dataStore.data
+        .map { com.klvw.wallpaper.data.model.ImageGrid.normalizeMode(it[Keys.HOME_IMAGE_GRID_MODE]) }
+        .distinctUntilChanged()
+    val lockImageGridMode: Flow<String> = context.dataStore.data
+        .map { com.klvw.wallpaper.data.model.ImageGrid.normalizeMode(it[Keys.LOCK_IMAGE_GRID_MODE]) }
+        .distinctUntilChanged()
+    val homeImageGridSize: Flow<Int> = context.dataStore.data
+        .map { com.klvw.wallpaper.data.model.ImageGrid.normalizeSize(it[Keys.HOME_IMAGE_GRID_SIZE] ?: 4) }
+        .distinctUntilChanged()
+    val lockImageGridSize: Flow<Int> = context.dataStore.data
+        .map { com.klvw.wallpaper.data.model.ImageGrid.normalizeSize(it[Keys.LOCK_IMAGE_GRID_SIZE] ?: 4) }
+        .distinctUntilChanged()
+    val homeImageGridCellUris: Flow<List<String>> = context.dataStore.data
+        .map { parseUriList(it[Keys.HOME_IMAGE_GRID_CELL_URIS]) }
+        .distinctUntilChanged()
+    val lockImageGridCellUris: Flow<List<String>> = context.dataStore.data
+        .map { parseUriList(it[Keys.LOCK_IMAGE_GRID_CELL_URIS]) }
+        .distinctUntilChanged()
+
+    fun imageGridMode(target: WallpaperTarget): Flow<String> = when (target) {
+        WallpaperTarget.LOCK -> lockImageGridMode
+        else -> homeImageGridMode
+    }
+
+    fun imageGridSize(target: WallpaperTarget): Flow<Int> = when (target) {
+        WallpaperTarget.LOCK -> lockImageGridSize
+        else -> homeImageGridSize
+    }
+
+    fun imageGridCellUris(target: WallpaperTarget): Flow<List<String>> = when (target) {
+        WallpaperTarget.LOCK -> lockImageGridCellUris
+        else -> homeImageGridCellUris
+    }
     /** Screen-level unlock rotate (follows current media type). Legacy image|video OR-migrated. */
     val displayControlHome: Flow<Boolean> = context.dataStore.data.map { p ->
         p[Keys.DISPLAY_CONTROL_HOME]
@@ -650,6 +694,74 @@ class SettingsPreferences @Inject constructor(
 
     suspend fun setVideoPlayOnceEnabled(enabled: Boolean) {
         context.dataStore.edit { it[Keys.VIDEO_PLAY_ONCE_ENABLED] = enabled }
+    }
+
+    suspend fun setImageGridMode(target: WallpaperTarget, mode: String) {
+        val normalized = com.klvw.wallpaper.data.model.ImageGrid.normalizeMode(mode)
+        context.dataStore.edit {
+            when (target) {
+                WallpaperTarget.LOCK -> it[Keys.LOCK_IMAGE_GRID_MODE] = normalized
+                WallpaperTarget.HOME, WallpaperTarget.BOTH -> it[Keys.HOME_IMAGE_GRID_MODE] = normalized
+            }
+            if (target == WallpaperTarget.BOTH) {
+                it[Keys.LOCK_IMAGE_GRID_MODE] = normalized
+            }
+        }
+    }
+
+    suspend fun setImageGridSize(target: WallpaperTarget, size: Int) {
+        val normalized = com.klvw.wallpaper.data.model.ImageGrid.normalizeSize(size)
+        context.dataStore.edit {
+            when (target) {
+                WallpaperTarget.LOCK -> it[Keys.LOCK_IMAGE_GRID_SIZE] = normalized
+                WallpaperTarget.HOME, WallpaperTarget.BOTH -> it[Keys.HOME_IMAGE_GRID_SIZE] = normalized
+            }
+            if (target == WallpaperTarget.BOTH) {
+                it[Keys.LOCK_IMAGE_GRID_SIZE] = normalized
+            }
+        }
+    }
+
+    suspend fun setImageGridCellUris(target: WallpaperTarget, uris: List<String>) {
+        val json = encodeUriList(uris)
+        context.dataStore.edit {
+            when (target) {
+                WallpaperTarget.LOCK -> {
+                    if (json.isNullOrBlank()) it.remove(Keys.LOCK_IMAGE_GRID_CELL_URIS)
+                    else it[Keys.LOCK_IMAGE_GRID_CELL_URIS] = json
+                }
+                WallpaperTarget.HOME, WallpaperTarget.BOTH -> {
+                    if (json.isNullOrBlank()) it.remove(Keys.HOME_IMAGE_GRID_CELL_URIS)
+                    else it[Keys.HOME_IMAGE_GRID_CELL_URIS] = json
+                }
+            }
+            if (target == WallpaperTarget.BOTH) {
+                if (json.isNullOrBlank()) it.remove(Keys.LOCK_IMAGE_GRID_CELL_URIS)
+                else it[Keys.LOCK_IMAGE_GRID_CELL_URIS] = json
+            }
+        }
+    }
+
+    private fun parseUriList(raw: String?): List<String> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return try {
+            val arr = org.json.JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    arr.optString(i).takeIf { it.isNotBlank() }?.let { add(it) }
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun encodeUriList(uris: List<String>): String? {
+        val cleaned = uris.map { it.trim() }.filter { it.isNotEmpty() }
+        if (cleaned.isEmpty()) return null
+        val arr = org.json.JSONArray()
+        cleaned.forEach { arr.put(it) }
+        return arr.toString()
     }
 
     suspend fun setDisplayControlResetHomeTimer(enabled: Boolean) {

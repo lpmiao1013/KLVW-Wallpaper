@@ -9,6 +9,7 @@ import com.klvw.wallpaper.util.PermissionUtils
 import com.klvw.wallpaper.aer.AerFolder
 import com.klvw.wallpaper.data.db.FolderEntity
 import com.klvw.wallpaper.data.model.FolderType
+import com.klvw.wallpaper.data.model.ImageGrid
 import com.klvw.wallpaper.data.model.WallpaperItem
 import com.klvw.wallpaper.data.model.WallpaperTarget
 import coil3.SingletonImageLoader
@@ -20,6 +21,7 @@ import com.klvw.wallpaper.data.prefs.ShuffleHistoryManager
 import com.klvw.wallpaper.data.prefs.WallpaperHistoryEntry
 import com.klvw.wallpaper.data.prefs.WallpaperHistoryStore
 import com.klvw.wallpaper.data.repository.FolderRepository
+import com.klvw.wallpaper.data.repository.ImageGridApplier
 import com.klvw.wallpaper.data.repository.SourceDeleteResult
 import com.klvw.wallpaper.data.repository.StaticImageRepository
 import com.klvw.wallpaper.data.repository.WallpaperRepository
@@ -115,6 +117,13 @@ data class WallpaperUiState(
     /** After About 8-tap switch: show marked folders even in hide mode. */
     val showHiddenFolders: Boolean = false,
     val markedFolders: List<FolderEntity> = emptyList(),
+    /** Image grid: off | auto | manual (per screen). */
+    val homeImageGridMode: String = ImageGrid.MODE_OFF,
+    val lockImageGridMode: String = ImageGrid.MODE_OFF,
+    val homeImageGridSize: Int = 4,
+    val lockImageGridSize: Int = 4,
+    val homeImageGridCellUris: List<String> = emptyList(),
+    val lockImageGridCellUris: List<String> = emptyList(),
 )
 
 @HiltViewModel
@@ -130,7 +139,8 @@ class WallpaperViewModel @Inject constructor(
     private val schemeResolver: WallpaperSchemeResolver,
     private val shuffleHistoryManager: ShuffleHistoryManager,
     private val wallpaperHistoryStore: WallpaperHistoryStore,
-    private val mediaDisplayOverrideStore: MediaDisplayOverrideStore
+    private val mediaDisplayOverrideStore: MediaDisplayOverrideStore,
+    private val imageGridApplier: ImageGridApplier
 ) : ViewModel() {
 
     val sharpnessLogs = sharpnessLogStore.entries
@@ -241,6 +251,35 @@ class WallpaperViewModel @Inject constructor(
         viewModelScope.launch {
             prefs.videoPlayOnceEnabled.collect { enabled ->
                 _state.update { it.copy(videoPlayOnceEnabled = enabled) }
+            }
+        }
+
+        viewModelScope.launch {
+            combine(
+                prefs.homeImageGridMode,
+                prefs.lockImageGridMode,
+                prefs.homeImageGridSize,
+                prefs.lockImageGridSize
+            ) { homeMode, lockMode, homeSize, lockSize ->
+                arrayOf(homeMode, lockMode, homeSize, lockSize)
+            }.collect { packed ->
+                _state.update {
+                    it.copy(
+                        homeImageGridMode = packed[0] as String,
+                        lockImageGridMode = packed[1] as String,
+                        homeImageGridSize = packed[2] as Int,
+                        lockImageGridSize = packed[3] as Int
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
+            combine(prefs.homeImageGridCellUris, prefs.lockImageGridCellUris) { home, lock ->
+                home to lock
+            }.collect { (home, lock) ->
+                _state.update {
+                    it.copy(homeImageGridCellUris = home, lockImageGridCellUris = lock)
+                }
             }
         }
 
@@ -631,7 +670,17 @@ class WallpaperViewModel @Inject constructor(
     suspend fun currentScheme(): WallpaperScheme = schemeResolver.currentScheme()
 
     fun setWallpaper() {
-        val item = _state.value.selectedItem ?: return
+        val state = _state.value
+        if (state.mediaTab == MediaTab.IMAGE && shouldUseImageGrid(state.target, state)) {
+            viewModelScope.launch {
+                applyImageGridFromPicker(
+                    preferManual = gridModeFor(state.target, state) == ImageGrid.MODE_MANUAL,
+                    fromRandom = false
+                )
+            }
+            return
+        }
+        val item = state.selectedItem ?: return
         viewModelScope.launch { applyWallpaperItem(item, fromRandom = false) }
     }
 
@@ -652,6 +701,13 @@ class WallpaperViewModel @Inject constructor(
         }
         val tab = _state.value.mediaTab
         if (tab != MediaTab.IMAGE && tab != MediaTab.VIDEO) return
+        val state = _state.value
+        if (tab == MediaTab.IMAGE && shouldUseImageGrid(state.target, state)) {
+            viewModelScope.launch {
+                applyImageGridFromPicker(preferManual = false, fromRandom = true)
+            }
+            return
+        }
         viewModelScope.launch {
             _state.update { it.copy(isLoading = true, errorMessage = null) }
             try {
@@ -691,6 +747,148 @@ class WallpaperViewModel @Inject constructor(
         }
     }
 
+    /** Toggle a URI in the manual grid selection for the current target. */
+    fun toggleImageGridCell(uri: String) {
+        val state = _state.value
+        val target = state.target
+        if (target == WallpaperTarget.BOTH) return
+        if (gridModeFor(target, state) != ImageGrid.MODE_MANUAL) return
+        val size = gridSizeFor(target, state)
+        val need = ImageGrid.cellCount(size)
+        val current = gridCellsFor(target, state).toMutableList()
+        if (uri in current) {
+            current.removeAll { it == uri }
+        } else if (current.size < need) {
+            current += uri
+        } else {
+            // Replace oldest when full.
+            current.removeAt(0)
+            current += uri
+        }
+        viewModelScope.launch { prefs.setImageGridCellUris(target, current) }
+    }
+
+    fun setImageGridMode(target: WallpaperTarget, mode: String) {
+        viewModelScope.launch { prefs.setImageGridMode(target, mode) }
+    }
+
+    fun setImageGridSize(target: WallpaperTarget, size: Int) {
+        viewModelScope.launch { prefs.setImageGridSize(target, size) }
+    }
+
+    private fun shouldUseImageGrid(target: WallpaperTarget, state: WallpaperUiState): Boolean =
+        when (target) {
+            WallpaperTarget.HOME -> ImageGrid.isEnabled(state.homeImageGridMode)
+            WallpaperTarget.LOCK -> ImageGrid.isEnabled(state.lockImageGridMode)
+            WallpaperTarget.BOTH ->
+                ImageGrid.isEnabled(state.homeImageGridMode) ||
+                    ImageGrid.isEnabled(state.lockImageGridMode)
+        }
+
+    private fun gridModeFor(target: WallpaperTarget, state: WallpaperUiState): String =
+        when (target) {
+            WallpaperTarget.LOCK -> state.lockImageGridMode
+            else -> state.homeImageGridMode
+        }
+
+    private fun gridSizeFor(target: WallpaperTarget, state: WallpaperUiState): Int =
+        when (target) {
+            WallpaperTarget.LOCK -> state.lockImageGridSize
+            else -> state.homeImageGridSize
+        }
+
+    private fun gridCellsFor(target: WallpaperTarget, state: WallpaperUiState): List<String> =
+        when (target) {
+            WallpaperTarget.LOCK -> state.lockImageGridCellUris
+            else -> state.homeImageGridCellUris
+        }
+
+    private suspend fun applyImageGridFromPicker(preferManual: Boolean, fromRandom: Boolean) {
+        _state.update { it.copy(isLoading = true, errorMessage = null) }
+        try {
+            val target = _state.value.target
+            if (isPresetDrivingUi()) {
+                _state.update {
+                    it.copy(isLoading = false, errorMessage = "预设方案已启用，请先关闭预设再手动指定")
+                }
+                return
+            }
+            // When higher scheme drives folders, let applier resolve via scheme (ignore browse).
+            val folderHint = if (scheduleManager.isEnabled()) {
+                null
+            } else {
+                _state.value.selectedFolderUri
+            }
+            val manual = if (preferManual) {
+                when (target) {
+                    WallpaperTarget.LOCK -> _state.value.lockImageGridCellUris
+                    WallpaperTarget.HOME -> _state.value.homeImageGridCellUris
+                    WallpaperTarget.BOTH -> _state.value.homeImageGridCellUris
+                }
+            } else null
+            val ok = imageGridApplier.tryApplyFromPicker(
+                target = target,
+                preferManual = preferManual,
+                manualUris = manual,
+                folderUriHint = folderHint
+            )
+            if (!ok) {
+                _state.update {
+                    it.copy(isLoading = false, errorMessage = "宫格应用失败：请确认文件夹有图片")
+                }
+                return
+            }
+            // Remember browse folder as 指定仓 when not driven by higher scheme.
+            if (!isPresetDrivingUi() && !scheduleManager.isEnabled() && !folderHint.isNullOrBlank()) {
+                val screens = when (target) {
+                    WallpaperTarget.BOTH -> listOf(WallpaperTarget.HOME, WallpaperTarget.LOCK)
+                    WallpaperTarget.LOCK -> listOf(WallpaperTarget.LOCK)
+                    else -> listOf(WallpaperTarget.HOME)
+                }
+                for (screen in screens) {
+                    prefs.setActiveFolder(screen, FolderType.IMAGE, folderHint)
+                }
+            }
+            finishApplyUi(target, fromRandom, grid = true)
+        } catch (e: Exception) {
+            _state.update {
+                it.copy(isLoading = false, errorMessage = e.message ?: "宫格应用失败")
+            }
+        }
+    }
+
+    private suspend fun finishApplyUi(target: WallpaperTarget, fromRandom: Boolean, grid: Boolean) {
+        val homeNeeded = (target == WallpaperTarget.HOME || target == WallpaperTarget.BOTH)
+            && !wallpaperRepository.isHomeServiceActive()
+        val lockNeeded = (target == WallpaperTarget.LOCK || target == WallpaperTarget.BOTH)
+            && !wallpaperRepository.isLockServiceActive()
+        val success = when {
+            grid && fromRandom -> "已随机应用图片宫格"
+            grid -> "已应用图片宫格"
+            fromRandom -> "已随机设为壁纸"
+            else -> "Wallpaper set!"
+        }
+        when {
+            homeNeeded -> _state.update {
+                it.copy(
+                    isLoading = false,
+                    promptActivateServiceClass = "com.klvw.wallpaper.service.KLVWallpaperService",
+                    pendingPromptLock = lockNeeded
+                )
+            }
+            lockNeeded -> _state.update {
+                it.copy(
+                    isLoading = false,
+                    promptActivateServiceClass = "com.klvw.wallpaper.service.KLVWallpaperServiceLock",
+                    pendingPromptLock = false
+                )
+            }
+            else -> _state.update {
+                it.copy(isLoading = false, successMessage = success, errorMessage = null)
+            }
+        }
+    }
+
     private suspend fun applyWallpaperItem(item: WallpaperItem, fromRandom: Boolean) {
         _state.update { it.copy(isLoading = true, errorMessage = null) }
         try {
@@ -715,6 +913,29 @@ class WallpaperViewModel @Inject constructor(
                         }
                         return
                     }
+                }
+            }
+            // Image + grid on: compose collage instead of single URI.
+            if (item.type == FolderType.IMAGE && shouldUseImageGrid(target, _state.value)) {
+                val preferManual = gridModeFor(target, _state.value) == ImageGrid.MODE_MANUAL
+                val ok = imageGridApplier.tryApplyFromPicker(
+                    target = target,
+                    preferManual = preferManual,
+                    manualUris = if (preferManual) {
+                        val cells = gridCellsFor(target, _state.value)
+                        if (item.uri.toString() !in cells && cells.size < ImageGrid.cellCount(gridSizeFor(target, _state.value))) {
+                            cells + item.uri.toString()
+                        } else cells
+                    } else null,
+                    folderUriHint = item.folderUri.takeIf { it.isNotBlank() }
+                        ?: _state.value.selectedFolderUri
+                )
+                if (ok) {
+                    if (!isPresetDrivingUi() && !scheduleManager.isEnabled()) {
+                        rememberActiveFolderFromItem(item, target)
+                    }
+                    finishApplyUi(target, fromRandom, grid = true)
+                    return
                 }
             }
             wallpaperRepository.setWallpaper(item, target)

@@ -23,6 +23,7 @@ import com.klvw.wallpaper.data.prefs.MediaDisplayOverrideStore
 import com.klvw.wallpaper.data.prefs.SettingsPreferences
 import com.klvw.wallpaper.data.prefs.ShuffleHistoryManager
 import com.klvw.wallpaper.data.repository.FolderRepository
+import com.klvw.wallpaper.data.repository.ImageGridApplier
 import com.klvw.wallpaper.data.repository.WallpaperRepository
 import com.klvw.wallpaper.schedule.ScheduleManager
 import com.klvw.wallpaper.service.renderer.EGLImageRenderer
@@ -64,6 +65,7 @@ class KLVWallpaperService : WallpaperService() {
     @Inject lateinit var scheduleManager: ScheduleManager
     @Inject lateinit var sharpnessLogStore: SharpnessLogStore
     @Inject lateinit var mediaDisplayOverrides: MediaDisplayOverrideStore
+    @Inject lateinit var imageGridApplier: ImageGridApplier
 
     override fun onCreateEngine(): Engine = KLVWallpaperEngine()
 
@@ -377,6 +379,9 @@ class KLVWallpaperService : WallpaperService() {
 
         private suspend fun advanceWallpaper(useVideo: Boolean) {
             val type = if (useVideo) FolderType.VIDEO else FolderType.IMAGE
+            if (type == FolderType.IMAGE && imageGridApplier.tryAdvance(WallpaperTarget.HOME)) {
+                return
+            }
             val folderUri = scheduleManager.resolveFolderUri(WallpaperTarget.HOME, type)
                 ?: return
             val items = folderRepository.getItemsFromFolder(folderUri, type)
