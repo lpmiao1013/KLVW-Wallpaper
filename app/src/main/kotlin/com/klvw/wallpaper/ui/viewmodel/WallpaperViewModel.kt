@@ -24,6 +24,7 @@ import com.klvw.wallpaper.data.repository.FolderRepository
 import com.klvw.wallpaper.data.repository.ImageGridApplier
 import com.klvw.wallpaper.data.repository.SourceDeleteResult
 import com.klvw.wallpaper.data.repository.StaticImageRepository
+import com.klvw.wallpaper.data.repository.VideoGridApplier
 import com.klvw.wallpaper.data.repository.WallpaperRepository
 import com.klvw.wallpaper.preset.PresetManager
 import com.klvw.wallpaper.preset.PresetSlotConfig
@@ -159,7 +160,8 @@ class WallpaperViewModel @Inject constructor(
     private val shuffleHistoryManager: ShuffleHistoryManager,
     private val wallpaperHistoryStore: WallpaperHistoryStore,
     private val mediaDisplayOverrideStore: MediaDisplayOverrideStore,
-    private val imageGridApplier: ImageGridApplier
+    private val imageGridApplier: ImageGridApplier,
+    private val videoGridApplier: VideoGridApplier
 ) : ViewModel() {
 
     val sharpnessLogs = sharpnessLogStore.entries
@@ -984,17 +986,35 @@ class WallpaperViewModel @Inject constructor(
         }
     }
 
-    /**
-     * Video grid mode (step1: persist only — no engine apply yet).
-     * Enabling writes [ImageGrid.MODE_AUTO]; disabling writes off.
-     */
+    /** Settings: persist video-grid mode then apply (off→single video; on→pick cell group). */
     fun setVideoGridMode(target: WallpaperTarget, mode: String) {
         viewModelScope.launch {
-            prefs.setVideoGridMode(target, ImageGrid.normalizeMode(mode))
+            val normalized = ImageGrid.normalizeMode(mode)
+            prefs.setVideoGridMode(target, normalized)
+            when (normalized) {
+                ImageGrid.MODE_OFF -> {
+                    val ok = videoGridApplier.applySingleVideo(target)
+                    if (ok) finishApplyUi(target, fromRandom = true, grid = false, videoGrid = false)
+                    else _state.update {
+                        it.copy(errorMessage = "已关闭视频宫格，但未能切换单视频（文件夹可能为空）")
+                    }
+                }
+                ImageGrid.MODE_AUTO, ImageGrid.MODE_MANUAL -> {
+                    val ok = videoGridApplier.tryApplyFromPicker(
+                        target = target,
+                        preferManual = normalized == ImageGrid.MODE_MANUAL,
+                        folderUriHint = null
+                    )
+                    if (ok) finishApplyUi(target, fromRandom = false, grid = false, videoGrid = true)
+                    else _state.update {
+                        it.copy(errorMessage = "视频宫格应用失败：请确认视频文件夹有内容")
+                    }
+                }
+            }
         }
     }
 
-    /** Video grid size (step1: persist only; trims stored cells when shrinking). */
+    /** Settings: persist size, trim cells, re-apply group when enabled. */
     fun setVideoGridSize(target: WallpaperTarget, size: Int) {
         viewModelScope.launch {
             val normalized = ImageGrid.normalizeSize(size)
@@ -1003,6 +1023,17 @@ class WallpaperViewModel @Inject constructor(
             val cells = prefs.videoGridCellUris(target).first()
             if (cells.size > need) {
                 prefs.setVideoGridCellUris(target, cells.take(need))
+            }
+            val mode = ImageGrid.normalizeMode(prefs.videoGridMode(target).first())
+            if (!ImageGrid.isEnabled(mode)) return@launch
+            val ok = videoGridApplier.tryApplyFromPicker(
+                target = target,
+                preferManual = mode == ImageGrid.MODE_MANUAL,
+                folderUriHint = null
+            )
+            if (ok) finishApplyUi(target, fromRandom = false, grid = false, videoGrid = true)
+            else _state.update {
+                it.copy(errorMessage = "视频宫格应用失败：请确认视频文件夹有内容")
             }
         }
     }
@@ -1117,12 +1148,19 @@ class WallpaperViewModel @Inject constructor(
         }
     }
 
-    private suspend fun finishApplyUi(target: WallpaperTarget, fromRandom: Boolean, grid: Boolean) {
+    private suspend fun finishApplyUi(
+        target: WallpaperTarget,
+        fromRandom: Boolean,
+        grid: Boolean,
+        videoGrid: Boolean = false
+    ) {
         val homeNeeded = (target == WallpaperTarget.HOME || target == WallpaperTarget.BOTH)
             && !wallpaperRepository.isHomeServiceActive()
         val lockNeeded = (target == WallpaperTarget.LOCK || target == WallpaperTarget.BOTH)
             && !wallpaperRepository.isLockServiceActive()
         val success = when {
+            videoGrid && fromRandom -> "已随机应用视频宫格"
+            videoGrid -> "已应用视频宫格（暂播第一格，多格同屏待引擎）"
             grid && fromRandom -> "已随机应用图片宫格"
             grid -> "已应用图片宫格"
             fromRandom -> "已随机设为壁纸"

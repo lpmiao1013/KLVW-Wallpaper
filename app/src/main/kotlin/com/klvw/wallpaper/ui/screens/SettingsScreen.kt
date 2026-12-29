@@ -1825,7 +1825,7 @@ private fun VideoGridSettingsSection(viewModel: WallpaperViewModel) {
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Text(
-            "桌面 / 锁屏各自开关。开启后，对该屏视频文件夹做 N 格同屏播放（后续步骤接入引擎）。当前仅保存开关与格数，暂不改变实际壁纸。",
+            "桌面 / 锁屏各自开关。开启后从该屏视频文件夹选出 N 格并设为壁纸组；定时器/解锁/双击换组下一步接入。多格同屏播放待引擎接入前，先播放第一格。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
