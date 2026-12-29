@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Stacked preset layers + top-right "1" (monochrome for QS tint). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Layers (slightly left/down to clear badge) -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M10.2,18.4 L3.9,13.5 2.5,14.6 10.2,20.6 17.9,14.6 16.5,13.5z
+            M10.2,16 L16.5,11.1 17.9,10 10.2,4 2.5,10 3.9,11.1z" />
+    <!-- Digit 1 -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M18.6,2.4 L20.2,2.4 20.2,11 18.4,11 18.4,4.7 17.1,5.45 16.3,4.1 18.6,2.4z" />
+</vector>

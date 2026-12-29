@@ -19,7 +19,12 @@ class Preset3TileService : TileService() {
         val existing = controller
         if (existing != null) return existing
         return PresetTileController(
-            this, prefs, presetManager, slot = 3, labelRes = R.string.preset_tile_label_3
+            this,
+            prefs,
+            presetManager,
+            slot = 3,
+            labelRes = R.string.preset_tile_label_3,
+            iconRes = presetSlotIconRes(3)
         ).also { controller = it }
     }
 

@@ -49,6 +49,7 @@ import com.klvw.wallpaper.preset.PresetSlotConfig
 import com.klvw.wallpaper.tile.Preset2TileService
 import com.klvw.wallpaper.tile.Preset3TileService
 import com.klvw.wallpaper.tile.PresetTileService
+import com.klvw.wallpaper.tile.presetSlotIconRes
 import com.klvw.wallpaper.ui.viewmodel.WallpaperViewModel
 import java.util.concurrent.Executor
 
@@ -250,6 +251,7 @@ private fun requestAddPresetTile(
             else -> R.string.preset_tile_label_1
         }
     )
+    val iconRes = presetSlotIconRes(id)
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
         onMsg("请下拉快捷设置 → 编辑，手动添加「$label」")
         return
@@ -267,7 +269,7 @@ private fun requestAddPresetTile(
                 else -> PresetTileService::class.java
             }
         )
-        val icon = Icon.createWithResource(context, R.drawable.ic_qs_preset)
+        val icon = Icon.createWithResource(context, iconRes)
         val executor = Executor { it.run() }
         sbm.requestAddTileService(
             component,

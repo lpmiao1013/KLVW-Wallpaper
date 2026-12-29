@@ -19,6 +19,13 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/** QS / add-tile icon for preset slot 1..3 (stacked layers + corner digit). */
+fun presetSlotIconRes(slot: Int): Int = when (PresetSlotConfig.normalizeSlot(slot)) {
+    2 -> R.drawable.ic_qs_preset_2
+    3 -> R.drawable.ic_qs_preset_3
+    else -> R.drawable.ic_qs_preset_1
+}
+
 /**
  * Shared QS logic for preset slots 1..3.
  * ACTIVE only when preset is enabled AND [slot] is the active slot.
@@ -28,7 +35,8 @@ internal class PresetTileController(
     private val prefs: SettingsPreferences,
     private val presetManager: PresetManager,
     private val slot: Int,
-    private val labelRes: Int
+    private val labelRes: Int,
+    private val iconRes: Int
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var listenJob: Job? = null
@@ -77,7 +85,7 @@ internal class PresetTileController(
     private fun refreshTile(on: Boolean) {
         val tile = service.qsTile ?: return
         tile.state = if (on) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
-        tile.icon = Icon.createWithResource(service, R.drawable.ic_qs_preset)
+        tile.icon = Icon.createWithResource(service, iconRes)
         tile.label = service.getString(labelRes)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             tile.subtitle = if (on) "已启用" else "未启用"
