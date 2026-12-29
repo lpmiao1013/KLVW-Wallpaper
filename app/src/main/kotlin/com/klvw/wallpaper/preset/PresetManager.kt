@@ -14,8 +14,8 @@ import kotlinx.coroutines.flow.first
 import org.json.JSONObject
 
 /**
- * Highest-priority scene preset: home/lock each pick image XOR video, from a file or folder.
- * When active, schedule auto-apply is suspended; timers / double-tap / scale still work.
+ * Highest-priority scene presets: up to [PresetSlotConfig.SLOT_COUNT] slots, mutually exclusive.
+ * When any slot is active, schedule auto-apply is suspended; timers / double-tap / scale still work.
  * Folder source also feeds [resolveFolderUri] for timers while preset is on.
  */
 @Singleton
@@ -27,18 +27,29 @@ class PresetManager @Inject constructor(
 ) {
     suspend fun isActive(): Boolean = prefs.presetEnabled.first()
 
+    suspend fun activeSlot(): Int =
+        if (isActive()) PresetSlotConfig.normalizeSlot(prefs.presetActiveSlot.first()) else 0
+
     /**
-     * Enable preset. Returns error toast text, or null on success.
+     * Enable [slot] (1..3). Switching from another slot keeps history and only re-applies.
+     * Returns error toast text, or null on success.
      */
-    suspend fun enable(): String? {
-        validateConfigured()?.let { return it }
-        if (!isActive()) {
+    suspend fun enable(slot: Int): String? {
+        val id = PresetSlotConfig.normalizeSlot(slot)
+        validateConfigured(id)?.let { return it }
+        val wasActive = isActive()
+        if (!wasActive) {
             prefs.setPresetHistoryJson(captureHistory().toString())
-            prefs.setPresetEnabled(true)
         }
-        applyPresetWallpapers()?.let { return it }
-        // homeIsVideo/lockIsVideo updated by setWallpaper; unlock/timer follow current type.
+        prefs.setPresetActive(id)
+        applyPresetWallpapers(id)?.let { return it }
         return null
+    }
+
+    /** Enable currently selected / last active slot (defaults to 1). */
+    suspend fun enable(): String? {
+        val slot = PresetSlotConfig.normalizeSlot(prefs.presetActiveSlot.first())
+        return enable(slot)
     }
 
     /**
@@ -64,9 +75,20 @@ class PresetManager @Inject constructor(
         return null
     }
 
-    /** Toggle; returns error or null. */
-    suspend fun toggle(): String? =
-        if (isActive()) disable() else enable()
+    /**
+     * Toggle [slot]: if that slot is already active → disable; otherwise enable that slot
+     * (switching off any other active slot without restoring history).
+     */
+    suspend fun toggle(slot: Int): String? {
+        val id = PresetSlotConfig.normalizeSlot(slot)
+        return if (isActive() && activeSlot() == id) disable() else enable(id)
+    }
+
+    /** Toggle the currently active slot, or slot 1 if none active. */
+    suspend fun toggle(): String? {
+        val slot = if (isActive()) activeSlot() else 1
+        return toggle(slot.coerceIn(PresetSlotConfig.SLOT_IDS))
+    }
 
     /**
      * While preset is active and that screen uses a folder source with matching media,
@@ -75,18 +97,11 @@ class PresetManager @Inject constructor(
     suspend fun resolveFolderUri(target: WallpaperTarget, type: FolderType): String? {
         if (!isActive()) return null
         if (target != WallpaperTarget.HOME && target != WallpaperTarget.LOCK) return null
+        val cfg = prefs.getPresetSlot(activeSlot())
         val isVideo = type == FolderType.VIDEO
         val (source, uri, configuredVideo) = when (target) {
-            WallpaperTarget.HOME -> Triple(
-                prefs.presetHomeSource.first(),
-                prefs.presetHomeUri.first(),
-                prefs.presetHomeIsVideo.first()
-            )
-            WallpaperTarget.LOCK -> Triple(
-                prefs.presetLockSource.first(),
-                prefs.presetLockUri.first(),
-                prefs.presetLockIsVideo.first()
-            )
+            WallpaperTarget.HOME -> Triple(cfg.homeSource, cfg.homeUri, cfg.homeIsVideo)
+            WallpaperTarget.LOCK -> Triple(cfg.lockSource, cfg.lockUri, cfg.lockIsVideo)
             else -> return null
         }
         if (source != "folder") return null
@@ -94,32 +109,40 @@ class PresetManager @Inject constructor(
         return uri?.takeIf { it.isNotBlank() }
     }
 
-    private suspend fun validateConfigured(): String? {
-        val homeUri = prefs.presetHomeUri.first()
-        val lockUri = prefs.presetLockUri.first()
-        val homeSrc = prefs.presetHomeSource.first()
-        val lockSrc = prefs.presetLockSource.first()
-        if (homeUri.isNullOrBlank()) {
-            return if (homeSrc == "folder") "请先配置桌面预设文件夹" else "请先配置桌面预设文件"
+    private suspend fun validateConfigured(slot: Int): String? {
+        val cfg = prefs.getPresetSlot(slot)
+        if (cfg.homeUri.isNullOrBlank()) {
+            return if (cfg.homeSource == "folder") {
+                "请先配置预设${slot}桌面文件夹"
+            } else {
+                "请先配置预设${slot}桌面文件"
+            }
         }
-        if (lockUri.isNullOrBlank()) {
-            return if (lockSrc == "folder") "请先配置锁屏预设文件夹" else "请先配置锁屏预设文件"
+        if (cfg.lockUri.isNullOrBlank()) {
+            return if (cfg.lockSource == "folder") {
+                "请先配置预设${slot}锁屏文件夹"
+            } else {
+                "请先配置预设${slot}锁屏文件"
+            }
         }
         return null
     }
 
-    private suspend fun applyPresetWallpapers(): String? {
+    private suspend fun applyPresetWallpapers(slot: Int): String? {
+        val cfg = prefs.getPresetSlot(slot)
         applySide(
             WallpaperTarget.HOME,
-            prefs.presetHomeIsVideo.first(),
-            prefs.presetHomeSource.first(),
-            prefs.presetHomeUri.first()
+            cfg.homeIsVideo,
+            cfg.homeSource,
+            cfg.homeUri,
+            slot
         )?.let { return it }
         applySide(
             WallpaperTarget.LOCK,
-            prefs.presetLockIsVideo.first(),
-            prefs.presetLockSource.first(),
-            prefs.presetLockUri.first()
+            cfg.lockIsVideo,
+            cfg.lockSource,
+            cfg.lockUri,
+            slot
         )?.let { return it }
         return null
     }
@@ -128,19 +151,20 @@ class PresetManager @Inject constructor(
         target: WallpaperTarget,
         isVideo: Boolean,
         source: String,
-        uri: String?
+        uri: String?,
+        slot: Int
     ): String? {
-        if (uri.isNullOrBlank()) return "预设路径无效"
+        if (uri.isNullOrBlank()) return "预设${slot}路径无效"
         val type = if (isVideo) FolderType.VIDEO else FolderType.IMAGE
         val label = if (target == WallpaperTarget.LOCK) "锁屏" else "桌面"
         if (source == "folder") {
             val items = folderRepository.getItemsFromFolder(uri, type)
             val item = shuffleHistoryManager.pickNext(items, uri, type)
-                ?: return "${label}预设文件夹为空"
+                ?: return "预设${slot}${label}文件夹为空"
             wallpaperRepository.setWallpaper(item, target)
         } else {
             wallpaperRepository.setWallpaper(
-                WallpaperItem(Uri.parse(uri), type, "preset_$label", ""),
+                WallpaperItem(Uri.parse(uri), type, "preset${slot}_$label", ""),
                 target
             )
         }

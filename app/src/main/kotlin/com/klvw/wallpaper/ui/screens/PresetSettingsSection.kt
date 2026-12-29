@@ -33,6 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -44,6 +45,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.klvw.wallpaper.R
 import com.klvw.wallpaper.data.db.FolderEntity
+import com.klvw.wallpaper.preset.PresetSlotConfig
+import com.klvw.wallpaper.tile.Preset2TileService
+import com.klvw.wallpaper.tile.Preset3TileService
 import com.klvw.wallpaper.tile.PresetTileService
 import com.klvw.wallpaper.ui.viewmodel.WallpaperViewModel
 import java.util.concurrent.Executor
@@ -52,7 +56,11 @@ import java.util.concurrent.Executor
 fun PresetSettingsSection(viewModel: WallpaperViewModel) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    var editingSlot by remember { mutableIntStateOf(1) }
     var pickTarget by remember { mutableStateOf<String?>(null) } // "home" | "lock"
+
+    val cfg = state.presetSlots[editingSlot] ?: PresetSlotConfig()
+    val slotActive = state.presetEnabled && state.presetActiveSlot == editingSlot
 
     fun toast(msg: String) {
         Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
@@ -66,8 +74,12 @@ fun PresetSettingsSection(viewModel: WallpaperViewModel) {
         if (uri == null || target == null) return@rememberLauncherForActivityResult
         com.klvw.wallpaper.util.PermissionUtils.persistDocumentPermission(context, uri)
         when (target) {
-            "home" -> viewModel.setPresetHome(uri.toString(), state.presetHomeIsVideo, "file")
-            "lock" -> viewModel.setPresetLock(uri.toString(), state.presetLockIsVideo, "file")
+            "home" -> viewModel.setPresetHome(
+                editingSlot, uri.toString(), cfg.homeIsVideo, "file"
+            )
+            "lock" -> viewModel.setPresetLock(
+                editingSlot, uri.toString(), cfg.lockIsVideo, "file"
+            )
         }
     }
 
@@ -80,33 +92,60 @@ fun PresetSettingsSection(viewModel: WallpaperViewModel) {
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text(
-            "最高优先级场景覆盖。每屏可选「文件」或「文件夹」。启用后暂停时段方案；关闭后恢复历史配置。",
+            "最多三套预设，同时只能启用一套。启用后覆盖时段与普通模式；切换套不恢复历史，关闭才恢复。每屏可选「文件」或「文件夹」。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
         Row(
             modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            PresetSlotConfig.SLOT_IDS.forEach { id ->
+                val selected = editingSlot == id
+                val activeMark = state.presetEnabled && state.presetActiveSlot == id
+                FilterChip(
+                    selected = selected,
+                    onClick = { editingSlot = id },
+                    label = {
+                        Text(
+                            if (activeMark) "预设$id·开" else "预设$id",
+                            maxLines = 1
+                        )
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text("启用预设方案", style = MaterialTheme.typography.bodyMedium)
+                Text("启用预设$editingSlot", style = MaterialTheme.typography.bodyMedium)
                 Text(
-                    if (state.presetEnabled) "已生效（覆盖时段与普通模式）" else "未启用",
+                    when {
+                        slotActive -> "已生效（覆盖时段与普通模式）"
+                        state.presetEnabled -> "当前生效：预设${state.presetActiveSlot}"
+                        else -> "未启用"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
             Switch(
-                checked = state.presetEnabled,
+                checked = slotActive,
                 onCheckedChange = { on ->
                     if (on) {
-                        viewModel.enablePreset { err ->
-                            if (err != null) toast(err) else toast("预设方案已启用")
+                        viewModel.enablePreset(editingSlot) { err ->
+                            if (err != null) toast(err)
+                            else toast("预设$editingSlot 已启用")
                         }
                     } else {
                         viewModel.disablePreset { err ->
-                            if (err != null) toast(err) else toast("已关闭预设，已恢复历史配置")
+                            if (err != null) toast(err)
+                            else toast("已关闭预设，已恢复历史配置")
                         }
                     }
                 }
@@ -115,16 +154,16 @@ fun PresetSettingsSection(viewModel: WallpaperViewModel) {
 
         OutlinedButton(
             onClick = {
-                requestAddPresetTile(context) { msg -> toast(msg) }
+                requestAddPresetTile(context, editingSlot) { msg -> toast(msg) }
             },
             modifier = Modifier.fillMaxWidth()
         ) {
             Icon(Icons.Default.AddToHomeScreen, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
-            Text("添加「KLVW 预设」磁贴")
+            Text("添加「KLVW 预设$editingSlot」磁贴")
         }
         Text(
-            "也可在系统快捷设置编辑页中手动添加「KLVW 预设」。",
+            "也可在系统快捷设置编辑页中手动添加「KLVW 预设1/2/3」。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -133,56 +172,60 @@ fun PresetSettingsSection(viewModel: WallpaperViewModel) {
 
         PresetScreenBlock(
             title = "桌面",
-            isVideo = state.presetHomeIsVideo,
-            source = state.presetHomeSource,
-            uri = state.presetHomeUri,
-            folders = if (state.presetHomeIsVideo) state.videoFolders else state.imageFolders,
-            onSelectImage = { viewModel.setPresetHomeMedia(isVideo = false) },
-            onSelectVideo = { viewModel.setPresetHomeMedia(isVideo = true) },
-            onSourceFile = { viewModel.setPresetHomeSource("file") },
-            onSourceFolder = { viewModel.setPresetHomeSource("folder") },
+            isVideo = cfg.homeIsVideo,
+            source = cfg.homeSource,
+            uri = cfg.homeUri,
+            folders = if (cfg.homeIsVideo) state.videoFolders else state.imageFolders,
+            onSelectImage = { viewModel.setPresetHomeMedia(editingSlot, isVideo = false) },
+            onSelectVideo = { viewModel.setPresetHomeMedia(editingSlot, isVideo = true) },
+            onSourceFile = { viewModel.setPresetHomeSource(editingSlot, "file") },
+            onSourceFolder = { viewModel.setPresetHomeSource(editingSlot, "folder") },
             onPickFile = {
                 pickTarget = "home"
-                filePicker.launch(mimeFor(state.presetHomeIsVideo))
+                filePicker.launch(mimeFor(cfg.homeIsVideo))
             },
             onPickFolder = { folderUri ->
-                viewModel.setPresetHome(folderUri, state.presetHomeIsVideo, "folder")
+                viewModel.setPresetHome(editingSlot, folderUri, cfg.homeIsVideo, "folder")
             },
-            onClear = { viewModel.setPresetHome(null, state.presetHomeIsVideo, state.presetHomeSource) }
+            onClear = {
+                viewModel.setPresetHome(editingSlot, null, cfg.homeIsVideo, cfg.homeSource)
+            }
         )
 
         HorizontalDivider(thickness = 0.5.dp)
 
         PresetScreenBlock(
             title = "锁屏",
-            isVideo = state.presetLockIsVideo,
-            source = state.presetLockSource,
-            uri = state.presetLockUri,
-            folders = if (state.presetLockIsVideo) state.videoFolders else state.imageFolders,
-            onSelectImage = { viewModel.setPresetLockMedia(isVideo = false) },
-            onSelectVideo = { viewModel.setPresetLockMedia(isVideo = true) },
-            onSourceFile = { viewModel.setPresetLockSource("file") },
-            onSourceFolder = { viewModel.setPresetLockSource("folder") },
+            isVideo = cfg.lockIsVideo,
+            source = cfg.lockSource,
+            uri = cfg.lockUri,
+            folders = if (cfg.lockIsVideo) state.videoFolders else state.imageFolders,
+            onSelectImage = { viewModel.setPresetLockMedia(editingSlot, isVideo = false) },
+            onSelectVideo = { viewModel.setPresetLockMedia(editingSlot, isVideo = true) },
+            onSourceFile = { viewModel.setPresetLockSource(editingSlot, "file") },
+            onSourceFolder = { viewModel.setPresetLockSource(editingSlot, "folder") },
             onPickFile = {
                 pickTarget = "lock"
-                filePicker.launch(mimeFor(state.presetLockIsVideo))
+                filePicker.launch(mimeFor(cfg.lockIsVideo))
             },
             onPickFolder = { folderUri ->
-                viewModel.setPresetLock(folderUri, state.presetLockIsVideo, "folder")
+                viewModel.setPresetLock(editingSlot, folderUri, cfg.lockIsVideo, "folder")
             },
-            onClear = { viewModel.setPresetLock(null, state.presetLockIsVideo, state.presetLockSource) }
+            onClear = {
+                viewModel.setPresetLock(editingSlot, null, cfg.lockIsVideo, cfg.lockSource)
+            }
         )
 
-        if (state.presetEnabled) {
+        if (slotActive) {
             OutlinedButton(
                 onClick = {
-                    viewModel.enablePreset { err ->
-                        if (err != null) toast(err) else toast("已重新应用预设")
+                    viewModel.enablePreset(editingSlot) { err ->
+                        if (err != null) toast(err) else toast("已重新应用预设$editingSlot")
                     }
                 },
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text("重新应用预设")
+                Text("重新应用预设$editingSlot")
             }
         }
     }
@@ -194,9 +237,21 @@ private fun mimeFor(isVideo: Boolean): Array<String> =
 private fun labelOfUri(uri: String): String =
     uri.substringAfterLast('/').substringAfterLast("%2F").ifBlank { "已选路径" }
 
-private fun requestAddPresetTile(context: android.content.Context, onMsg: (String) -> Unit) {
+private fun requestAddPresetTile(
+    context: android.content.Context,
+    slot: Int,
+    onMsg: (String) -> Unit
+) {
+    val id = PresetSlotConfig.normalizeSlot(slot)
+    val label = context.getString(
+        when (id) {
+            2 -> R.string.preset_tile_label_2
+            3 -> R.string.preset_tile_label_3
+            else -> R.string.preset_tile_label_1
+        }
+    )
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-        onMsg("请下拉快捷设置 → 编辑，手动添加「KLVW 预设」")
+        onMsg("请下拉快捷设置 → 编辑，手动添加「$label」")
         return
     }
     try {
@@ -204,25 +259,32 @@ private fun requestAddPresetTile(context: android.content.Context, onMsg: (Strin
             onMsg("无法打开磁贴添加面板")
             return
         }
-        val component = ComponentName(context, PresetTileService::class.java)
+        val component = ComponentName(
+            context,
+            when (id) {
+                2 -> Preset2TileService::class.java
+                3 -> Preset3TileService::class.java
+                else -> PresetTileService::class.java
+            }
+        )
         val icon = Icon.createWithResource(context, R.drawable.ic_qs_preset)
         val executor = Executor { it.run() }
         sbm.requestAddTileService(
             component,
-            context.getString(R.string.preset_tile_label),
+            label,
             icon,
             executor
         ) { result ->
             val msg = when (result) {
-                StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED -> "已添加预设磁贴"
+                StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED -> "已添加$label"
                 StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED -> "磁贴已在快捷设置中"
                 StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_NOT_ADDED -> "未添加（可稍后在系统编辑页添加）"
-                else -> "请在系统快捷设置编辑页中添加「KLVW 预设」"
+                else -> "请在系统快捷设置编辑页中添加「$label」"
             }
             android.os.Handler(android.os.Looper.getMainLooper()).post { onMsg(msg) }
         }
     } catch (_: Exception) {
-        onMsg("请下拉快捷设置 → 编辑，手动添加「KLVW 预设」")
+        onMsg("请下拉快捷设置 → 编辑，手动添加「$label」")
     }
 }
 
