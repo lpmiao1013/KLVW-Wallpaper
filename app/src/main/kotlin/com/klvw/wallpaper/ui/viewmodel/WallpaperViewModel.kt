@@ -1830,11 +1830,25 @@ class WallpaperViewModel @Inject constructor(
 
     /** null = follow global grid; true = force on; false = force off. */
     fun setPresetHomeGridEnabled(slot: Int, enabled: Boolean?) {
-        viewModelScope.launch { prefs.setPresetHomeGridEnabled(slot, enabled) }
+        viewModelScope.launch {
+            prefs.setPresetHomeGridEnabled(slot, enabled)
+            // Active preset: re-apply so grid on/off takes effect immediately.
+            reapplyPresetIfActive(slot)
+        }
     }
 
     fun setPresetLockGridEnabled(slot: Int, enabled: Boolean?) {
-        viewModelScope.launch { prefs.setPresetLockGridEnabled(slot, enabled) }
+        viewModelScope.launch {
+            prefs.setPresetLockGridEnabled(slot, enabled)
+            reapplyPresetIfActive(slot)
+        }
+    }
+
+    private suspend fun reapplyPresetIfActive(slot: Int) {
+        val id = com.klvw.wallpaper.preset.PresetSlotConfig.normalizeSlot(slot)
+        if (!prefs.presetEnabled.first()) return
+        if (prefs.presetActiveSlot.first() != id) return
+        presetManager.enable(id)
     }
 
     fun enablePreset(slot: Int, onResult: (String?) -> Unit = {}) {

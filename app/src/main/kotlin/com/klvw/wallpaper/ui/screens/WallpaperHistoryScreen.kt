@@ -1,12 +1,9 @@
 package com.klvw.wallpaper.ui.screens
 
 import android.net.Uri
+import android.view.ViewGroup
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import coil3.memory.MemoryCache
-import coil3.request.CachePolicy
-import coil3.request.ImageRequest
-import coil3.size.Scale
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -35,10 +32,20 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
 import coil3.compose.AsyncImage
+import coil3.memory.MemoryCache
+import coil3.request.CachePolicy
+import coil3.request.ImageRequest
+import coil3.size.Scale
+import com.klvw.wallpaper.data.model.FolderType
 import com.klvw.wallpaper.data.model.WallpaperItem
 import com.klvw.wallpaper.data.prefs.WallpaperHistoryEntry
 import com.klvw.wallpaper.data.prefs.WallpaperHistoryStore
@@ -906,22 +913,43 @@ private fun GridHistoryPreviewDialog(
                     .background(Color(0xFF1A1A1A))
             ) { p ->
                 val cell = workingCells.getOrNull(p) ?: return@HorizontalPager
-                AsyncImage(
-                    model = remember(cell.uri) {
-                        ImageRequest.Builder(context)
-                            .data(cell.uri)
-                            .size(720, 1280)
-                            .scale(Scale.FIT)
-                            .memoryCachePolicy(CachePolicy.ENABLED)
-                            .diskCachePolicy(CachePolicy.ENABLED)
-                            .build()
-                    },
-                    contentDescription = cell.displayName,
-                    placeholder = remember { ColorPainter(Color(0xFF2A2A2A)) },
-                    error = remember { ColorPainter(Color(0xFF1A1A1A)) },
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize()
-                )
+                val isVideoCell = entry.type == "video" || cell.type == FolderType.VIDEO
+                // Only the active page plays; offscreen pages keep a still frame (saves decoders).
+                if (isVideoCell && p == pagerState.currentPage) {
+                    HistoryGridVideoPlayer(
+                        uri = cell.uri,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        AsyncImage(
+                            model = remember(cell.uri) {
+                                ImageRequest.Builder(context)
+                                    .data(cell.uri)
+                                    .size(720, 1280)
+                                    .scale(Scale.FIT)
+                                    .memoryCachePolicy(CachePolicy.ENABLED)
+                                    .diskCachePolicy(CachePolicy.ENABLED)
+                                    .build()
+                            },
+                            contentDescription = cell.displayName,
+                            placeholder = remember { ColorPainter(Color(0xFF2A2A2A)) },
+                            error = remember { ColorPainter(Color(0xFF1A1A1A)) },
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        if (isVideoCell) {
+                            Icon(
+                                Icons.Default.PlayArrow,
+                                contentDescription = null,
+                                tint = Color.White.copy(alpha = 0.85f),
+                                modifier = Modifier
+                                    .align(Alignment.Center)
+                                    .size(48.dp)
+                            )
+                        }
+                    }
+                }
             }
 
             Text(
@@ -979,4 +1007,39 @@ private fun GridHistoryPreviewDialog(
             }
         }
     }
+}
+
+/** Lightweight looping preview for one history-grid video cell (matches picker player). */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@Composable
+private fun HistoryGridVideoPlayer(
+    uri: Uri,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val player = remember(uri) {
+        ExoPlayer.Builder(context).build().also {
+            it.setMediaItem(MediaItem.fromUri(uri), 0L)
+            it.repeatMode = Player.REPEAT_MODE_ONE
+            it.prepare()
+            it.playWhenReady = true
+        }
+    }
+    DisposableEffect(player) {
+        onDispose { player.release() }
+    }
+    AndroidView(
+        factory = { ctx ->
+            PlayerView(ctx).apply {
+                this.player = player
+                useController = true
+                layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            }
+        },
+        update = { it.player = player },
+        modifier = modifier
+    )
 }
