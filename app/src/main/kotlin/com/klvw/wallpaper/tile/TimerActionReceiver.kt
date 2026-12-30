@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import com.klvw.wallpaper.data.model.FolderType
+import com.klvw.wallpaper.data.model.VideoMinPlayHold
 import com.klvw.wallpaper.data.model.WallpaperTarget
 import com.klvw.wallpaper.data.prefs.SettingsPreferences
 import com.klvw.wallpaper.data.prefs.ShuffleHistoryManager
@@ -143,6 +144,8 @@ class TimerActionReceiver : BroadcastReceiver() {
                 else -> prefs.homeIsVideo.first()
             }
             val type = if (isVideo) FolderType.VIDEO else FolderType.IMAGE
+            // Same hold as timer/unlock — 立即更换 is not double-tap.
+            if (type == FolderType.VIDEO && !VideoMinPlayHold.allowsAdvance(target)) return
             val gridHandled = when (type) {
                 FolderType.IMAGE -> imageGridApplier?.tryAdvance(target) == true
                 FolderType.VIDEO -> videoGridApplier?.tryAdvance(target) == true

@@ -3,6 +3,7 @@ package com.klvw.wallpaper.data.repository
 import android.app.WallpaperManager
 import android.content.Context
 import com.klvw.wallpaper.data.model.FolderType
+import com.klvw.wallpaper.data.model.VideoMinPlayHold
 import com.klvw.wallpaper.data.model.VideoSharpnessMode
 import com.klvw.wallpaper.data.model.WallpaperItem
 import com.klvw.wallpaper.data.model.WallpaperTarget
@@ -34,36 +35,79 @@ class WallpaperRepository @Inject constructor(
         val isVideo = item.type == FolderType.VIDEO
         val gridCells = item.gridCellUris.filter { it.isNotBlank() }
         val useVideoGridApply = isVideo && gridCells.isNotEmpty()
+        val newUri = item.uri.toString()
+        // Only reset the 10s hold when the video *source* actually changes. Re-applying the
+        // same URI/cells must not desync the global clock from the already-playing renderer
+        // (that race left play-once stuck on STATE_ENDED after a blocked advance).
+        val markHome = isVideo && videoSourceChanged(
+            WallpaperTarget.HOME, newUri, gridCells, useVideoGridApply
+        )
+        val markLock = isVideo && videoSourceChanged(
+            WallpaperTarget.LOCK, newUri, gridCells, useVideoGridApply
+        )
         when (target) {
             WallpaperTarget.HOME -> {
                 prefs.homeWallpaperUri.first()?.let { prefs.savePreviousHome(it, prefs.homeIsVideo.first()) }
                 if (useVideoGridApply) {
-                    prefs.setVideoGridCellsAndWallpaper(target, gridCells, item.uri.toString())
+                    prefs.setVideoGridCellsAndWallpaper(target, gridCells, newUri)
                 } else {
-                    prefs.setHomeWallpaper(item.uri.toString(), isVideo)
+                    prefs.setHomeWallpaper(newUri, isVideo)
                 }
             }
             WallpaperTarget.LOCK -> {
                 prefs.lockWallpaperUri.first()?.let { prefs.savePreviousLock(it, prefs.lockIsVideo.first()) }
                 if (useVideoGridApply) {
-                    prefs.setVideoGridCellsAndWallpaper(target, gridCells, item.uri.toString())
+                    prefs.setVideoGridCellsAndWallpaper(target, gridCells, newUri)
                 } else {
-                    prefs.setLockWallpaper(item.uri.toString(), isVideo)
+                    prefs.setLockWallpaper(newUri, isVideo)
                 }
             }
             WallpaperTarget.BOTH -> {
                 prefs.homeWallpaperUri.first()?.let { prefs.savePreviousHome(it, prefs.homeIsVideo.first()) }
                 prefs.lockWallpaperUri.first()?.let { prefs.savePreviousLock(it, prefs.lockIsVideo.first()) }
                 if (useVideoGridApply) {
-                    prefs.setVideoGridCellsAndWallpaper(target, gridCells, item.uri.toString())
+                    prefs.setVideoGridCellsAndWallpaper(target, gridCells, newUri)
                 } else {
-                    prefs.setHomeWallpaper(item.uri.toString(), isVideo)
-                    prefs.setLockWallpaper(item.uri.toString(), isVideo)
+                    prefs.setHomeWallpaper(newUri, isVideo)
+                    prefs.setLockWallpaper(newUri, isVideo)
                 }
             }
         }
         // All apply paths (picker / timer / unlock / QS / Tasker) share this entry point.
         runCatching { historyStore.record(item, target) }
+        when (target) {
+            WallpaperTarget.HOME -> if (markHome) VideoMinPlayHold.markStarted(WallpaperTarget.HOME)
+            WallpaperTarget.LOCK -> if (markLock) VideoMinPlayHold.markStarted(WallpaperTarget.LOCK)
+            WallpaperTarget.BOTH -> {
+                if (markHome) VideoMinPlayHold.markStarted(WallpaperTarget.HOME)
+                if (markLock) VideoMinPlayHold.markStarted(WallpaperTarget.LOCK)
+            }
+        }
+    }
+
+    private suspend fun videoSourceChanged(
+        screen: WallpaperTarget,
+        newUri: String,
+        newCells: List<String>,
+        useVideoGrid: Boolean
+    ): Boolean {
+        val (curUri, curIsVideo) = when (screen) {
+            WallpaperTarget.HOME -> prefs.homeWallpaperUri.first() to prefs.homeIsVideo.first()
+            WallpaperTarget.LOCK -> prefs.lockWallpaperUri.first() to prefs.lockIsVideo.first()
+            WallpaperTarget.BOTH -> return true
+        }
+        if (!curIsVideo) return true
+        if (useVideoGrid) {
+            val curCells = prefs.videoGridCellUris(screen).first()
+                .map { it.trim() }.filter { it.isNotEmpty() }
+            val nextCells = newCells.map { it.trim() }.filter { it.isNotEmpty() }
+            if (curCells.size != nextCells.size) return true
+            for (i in curCells.indices) {
+                if (curCells[i] != nextCells[i]) return true
+            }
+            return (curUri ?: "") != newUri
+        }
+        return (curUri ?: "") != newUri
     }
 
     fun isHomeServiceActive(): Boolean =

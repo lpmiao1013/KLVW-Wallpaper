@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import com.klvw.wallpaper.data.model.FolderType
+import com.klvw.wallpaper.data.model.VideoMinPlayHold
 import com.klvw.wallpaper.data.model.WallpaperTarget
 import com.klvw.wallpaper.data.prefs.SettingsPreferences
 import com.klvw.wallpaper.data.prefs.ShuffleHistoryManager
@@ -67,18 +68,25 @@ class WallpaperTimerReceiver : BroadcastReceiver() {
                         else -> prefs.homeIsVideo.first()
                     }
                     val type = if (isVideo) FolderType.VIDEO else FolderType.IMAGE
-                    val gridHandled = when (type) {
-                        FolderType.IMAGE -> ep.imageGridApplier().tryAdvance(target)
-                        FolderType.VIDEO -> ep.videoGridApplier().tryAdvance(target)
-                        else -> false
-                    }
-                    if (!gridHandled) {
-                        // Preset > schedule > tabbar > default
-                        val uri = ep.scheduleManager().resolveFolderUri(target, type)
-                        if (uri != null) {
-                            val allItems = ep.folderRepository().getItemsFromFolder(uri, type)
-                            val item = ep.shuffleHistoryManager().pickNext(allItems, uri, type)
-                            if (item != null) ep.wallpaperRepository().setWallpaper(item, target)
+                    // Hold video source ≥10s; skip this tick (alarm still reschedules below).
+                    val holdBlocks = type == FolderType.VIDEO &&
+                        !VideoMinPlayHold.allowsAdvance(target)
+                    if (!holdBlocks) {
+                        val gridHandled = when (type) {
+                            FolderType.IMAGE -> ep.imageGridApplier().tryAdvance(target)
+                            FolderType.VIDEO -> ep.videoGridApplier().tryAdvance(target)
+                            else -> false
+                        }
+                        if (!gridHandled) {
+                            // Preset > schedule > tabbar > default
+                            val uri = ep.scheduleManager().resolveFolderUri(target, type)
+                            if (uri != null) {
+                                val allItems = ep.folderRepository().getItemsFromFolder(uri, type)
+                                val item = ep.shuffleHistoryManager().pickNext(allItems, uri, type)
+                                if (item != null) {
+                                    ep.wallpaperRepository().setWallpaper(item, target)
+                                }
+                            }
                         }
                     }
                 }

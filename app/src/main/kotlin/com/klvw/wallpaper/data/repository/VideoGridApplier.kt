@@ -3,6 +3,7 @@ package com.klvw.wallpaper.data.repository
 import android.net.Uri
 import com.klvw.wallpaper.data.model.FolderType
 import com.klvw.wallpaper.data.model.ImageGrid
+import com.klvw.wallpaper.data.model.VideoMinPlayHold
 import com.klvw.wallpaper.data.model.WallpaperItem
 import com.klvw.wallpaper.data.model.WallpaperTarget
 import com.klvw.wallpaper.data.prefs.SettingsPreferences
@@ -35,13 +36,22 @@ class VideoGridApplier @Inject constructor(
     /**
      * Advance path when video grid is on.
      * - [fromDoubleTap]=false (timer/unlock/立即更换): **manual = fixed group → suppress**
-     * - [fromDoubleTap]=true: manual flips to auto then picks a new group; auto picks new group.
+     * - [fromDoubleTap]=true: manual flips to auto then picks a new group; auto picks new group
+     *   (also used by play-once end so manual groups can rotate after hold).
+     * - [bypassMinHold]: only user double-tap; play-once/unlock/timer must wait [VideoMinPlayHold].
      * @return true if caller should skip single-item advance (applied or suppressed).
      */
-    suspend fun tryAdvance(target: WallpaperTarget, fromDoubleTap: Boolean = false): Boolean {
+    suspend fun tryAdvance(
+        target: WallpaperTarget,
+        fromDoubleTap: Boolean = false,
+        bypassMinHold: Boolean = fromDoubleTap
+    ): Boolean {
         val screen = screenOf(target) ?: return false
         val mode = ImageGrid.normalizeMode(prefs.effectiveVideoGridMode(screen))
         if (mode == ImageGrid.MODE_OFF) return false
+        if (!VideoMinPlayHold.allowsAdvance(screen, bypass = bypassMinHold)) {
+            return true
+        }
         if (mode == ImageGrid.MODE_MANUAL && !fromDoubleTap) {
             return true
         }

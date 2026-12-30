@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import com.klvw.wallpaper.data.model.FolderType
+import com.klvw.wallpaper.data.model.VideoMinPlayHold
 import com.klvw.wallpaper.data.model.WallpaperTarget
 import com.klvw.wallpaper.data.prefs.SettingsPreferences
 import com.klvw.wallpaper.data.prefs.ShuffleHistoryManager
@@ -96,6 +97,10 @@ class ScreenUnlockReceiver : BroadcastReceiver() {
             else -> false
         }
         val type = if (isVideo) FolderType.VIDEO else FolderType.IMAGE
+        // Video source must hold ≥10s before unlock may switch (double-tap bypasses elsewhere).
+        if (type == FolderType.VIDEO && !VideoMinPlayHold.allowsAdvance(target)) {
+            return false
+        }
         val gridHandled = when (type) {
             FolderType.IMAGE -> ep.imageGridApplier().tryAdvance(target)
             FolderType.VIDEO -> ep.videoGridApplier().tryAdvance(target)

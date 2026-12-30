@@ -17,6 +17,7 @@ import android.view.SurfaceHolder
 import android.view.ViewConfiguration
 import com.klvw.wallpaper.data.model.FolderType
 import com.klvw.wallpaper.data.model.ImageGrid
+import com.klvw.wallpaper.data.model.VideoMinPlayHold
 import com.klvw.wallpaper.data.model.VideoSharpnessMode
 import com.klvw.wallpaper.data.model.WallpaperScaleMode
 import com.klvw.wallpaper.data.model.WallpaperTarget
@@ -317,6 +318,8 @@ class KLVWallpaperService : WallpaperService() {
                             lastSurfaceH = sh
                         }
                         if (q.isVideo) {
+                            // Process death / first engine attach: arm 10s hold if none yet.
+                            VideoMinPlayHold.ensureStarted(WallpaperTarget.HOME)
                             val useGrid = ImageGrid.isEnabled(q.videoGridMode) &&
                                 q.videoGridCells.isNotEmpty()
                             if (useGrid) {
@@ -499,7 +502,7 @@ class KLVWallpaperService : WallpaperService() {
             advanceJob = scope.launch(Dispatchers.IO) {
                 try {
                     if (!prefs.appEnabled.first() || !prefs.doubleTapEnabled.first()) return@launch
-                    advanceWallpaper(useVideo)
+                    advanceWallpaper(useVideo, userDoubleTap = true)
                 } catch (_: Throwable) {
                 }
             }
@@ -511,19 +514,33 @@ class KLVWallpaperService : WallpaperService() {
             advanceJob = scope.launch(Dispatchers.IO) {
                 try {
                     if (!prefs.appEnabled.first()) return@launch
-                    advanceWallpaper(useVideo = true)
+                    // Renderer already looped until min-hold; do not bypass hold here.
+                    advanceWallpaper(useVideo = true, userDoubleTap = false)
                 } catch (_: Throwable) {
                 }
             }
         }
 
-        private suspend fun advanceWallpaper(useVideo: Boolean) {
+        private suspend fun advanceWallpaper(useVideo: Boolean, userDoubleTap: Boolean) {
             val type = if (useVideo) FolderType.VIDEO else FolderType.IMAGE
+            // Hold check before tryAdvance so a suppressed return cannot leave play-once on ENDED.
+            if (useVideo &&
+                !VideoMinPlayHold.allowsAdvance(WallpaperTarget.HOME, bypass = userDoubleTap)
+            ) {
+                if (!userDoubleTap) restartCurrentVideoForMinHold()
+                return
+            }
             val gridHandled = when (type) {
                 FolderType.IMAGE ->
                     imageGridApplier.tryAdvance(WallpaperTarget.HOME, fromDoubleTap = true)
                 FolderType.VIDEO ->
-                    videoGridApplier.tryAdvance(WallpaperTarget.HOME, fromDoubleTap = true)
+                    // Play-once still flips manual→auto ([fromDoubleTap]); only double-tap
+                    // bypasses the 10s source hold.
+                    videoGridApplier.tryAdvance(
+                        WallpaperTarget.HOME,
+                        fromDoubleTap = true,
+                        bypassMinHold = userDoubleTap
+                    )
                 else -> false
             }
             if (gridHandled) return
@@ -532,6 +549,16 @@ class KLVWallpaperService : WallpaperService() {
             val items = folderRepository.getItemsFromFolder(folderUri, type)
             val item = shuffleHistoryManager.pickNext(items, folderUri, type) ?: return
             wallpaperRepository.setWallpaper(item, WallpaperTarget.HOME)
+        }
+
+        private fun restartCurrentVideoForMinHold() {
+            scope.launch(Dispatchers.Main) {
+                try {
+                    videoGridRenderer?.restartLeadFromStartForMinHold()
+                        ?: videoRenderer?.restartFromStartForMinHold()
+                } catch (_: Throwable) {
+                }
+            }
         }
 
         override fun onSurfaceDestroyed(holder: SurfaceHolder) {

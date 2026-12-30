@@ -15,6 +15,7 @@ import android.opengl.Matrix
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
 import android.view.SurfaceHolder
@@ -25,6 +26,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import com.klvw.wallpaper.data.model.VideoMinPlayHold
 import com.klvw.wallpaper.data.model.VideoSharpnessMode
 import com.klvw.wallpaper.data.model.WallpaperScaleMode
 import com.klvw.wallpaper.data.prefs.MediaDisplayOverrideStore
@@ -93,6 +95,8 @@ class VideoRenderer(
     private var playOnce = false
     private var onPlaybackEnded: (() -> Unit)? = null
     private val endedNotified = AtomicBoolean(false)
+    /** Wall-clock start of this source (for fixed 10s min-hold before play-once advance). */
+    @Volatile private var sourceStartedElapsedMs = 0L
     /** Final clockwise degrees after override/global resolve: 0 / 90 / 180 / 270. */
     private var rotateDegreesCw = 0
     private var videoW = 0
@@ -151,6 +155,11 @@ class VideoRenderer(
         }
         override fun onPlaybackStateChanged(playbackState: Int) {
             if (playbackState == Player.STATE_ENDED && playOnce && !intentionalRelease) {
+                // Short clips: loop from start until the source has been used ≥10s.
+                if (VideoMinPlayHold.stillHolding(sourceStartedElapsedMs)) {
+                    restartFromStartForMinHold()
+                    return
+                }
                 notifyPlaybackEnded()
                 return
             }
@@ -206,6 +215,7 @@ class VideoRenderer(
         release()
         intentionalRelease = false
         endedNotified.set(false)
+        sourceStartedElapsedMs = SystemClock.elapsedRealtime()
         val gen = generation.incrementAndGet()
         surfaceHolder = holder
         currentUri = uri
@@ -409,6 +419,24 @@ class VideoRenderer(
         } catch (_: Exception) {}
     }
     fun resume() = postToPlayerThread { try { player?.play() } catch (_: Exception) {} }
+
+    /**
+     * Loop this source from the beginning without resetting the min-hold clock.
+     * Used while padding to 10s and if a play-once advance is blocked after ENDED.
+     */
+    fun restartFromStartForMinHold() {
+        endedNotified.set(false)
+        postToPlayerThread {
+            try {
+                val p = player ?: return@postToPlayerThread
+                p.seekTo(0L)
+                p.repeatMode = if (playOnce) Player.REPEAT_MODE_OFF else Player.REPEAT_MODE_ONE
+                p.prepare()
+                p.playWhenReady = true
+            } catch (_: Exception) {
+            }
+        }
+    }
 
     /** Seek live wallpaper to a user-pinned start (same URI already playing). */
     fun seekToUserStart(positionMs: Long) {

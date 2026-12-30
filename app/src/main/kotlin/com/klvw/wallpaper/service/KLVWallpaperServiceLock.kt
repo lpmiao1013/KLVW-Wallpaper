@@ -16,6 +16,7 @@ import android.service.wallpaper.WallpaperService
 import android.view.SurfaceHolder
 import com.klvw.wallpaper.data.model.FolderType
 import com.klvw.wallpaper.data.model.ImageGrid
+import com.klvw.wallpaper.data.model.VideoMinPlayHold
 import com.klvw.wallpaper.data.model.VideoSharpnessMode
 import com.klvw.wallpaper.data.model.WallpaperScaleMode
 import com.klvw.wallpaper.data.model.WallpaperTarget
@@ -324,6 +325,8 @@ class KLVWallpaperServiceLock : WallpaperService() {
                             lastSurfaceH = sh
                         }
                         if (q.isVideo) {
+                            // Process death / first engine attach: arm 10s hold if none yet.
+                            VideoMinPlayHold.ensureStarted(WallpaperTarget.LOCK)
                             val useGrid = ImageGrid.isEnabled(q.videoGridMode) &&
                                 q.videoGridCells.isNotEmpty()
                             if (useGrid) {
@@ -509,9 +512,22 @@ class KLVWallpaperServiceLock : WallpaperService() {
             advanceJob = scope.launch(Dispatchers.IO) {
                 try {
                     if (!prefs.appEnabled.first()) return@launch
+                    // Hold first: never leave play-once stuck on ENDED when advance is blocked.
+                    if (!VideoMinPlayHold.allowsAdvance(WallpaperTarget.LOCK)) {
+                        withContext(Dispatchers.Main) {
+                            try {
+                                videoGridRenderer?.restartLeadFromStartForMinHold()
+                                    ?: videoRenderer?.restartFromStartForMinHold()
+                            } catch (_: Throwable) {
+                            }
+                        }
+                        return@launch
+                    }
+                    // Play-once: flip manual→auto, but never bypass the 10s source hold.
                     if (videoGridApplier.tryAdvance(
                             WallpaperTarget.LOCK,
-                            fromDoubleTap = true
+                            fromDoubleTap = true,
+                            bypassMinHold = false
                         )
                     ) {
                         return@launch

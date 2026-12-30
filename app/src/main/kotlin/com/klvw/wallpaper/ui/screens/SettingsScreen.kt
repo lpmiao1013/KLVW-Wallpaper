@@ -355,7 +355,7 @@ private fun BasicsSettingsScreen(
             SettingToggle(
                 icon = Icons.Default.PlayArrow,
                 title = "视频播完切换",
-                subtitle = "开启后视频/视频宫格播到片尾再切下一条（或换整组）。不压制解锁与定时器；单文件预览可覆盖。双击仍可立即切换。",
+                subtitle = "开启后视频/视频宫格播到片尾再切下一条（或换整组）。同一源至少用满 10 秒（短片会循环垫满）；未满时解锁/定时不切。双击优先，可立即切换。单文件预览可覆盖。",
                 checked = state.videoPlayOnceEnabled,
                 onCheckedChange = { viewModel.setVideoPlayOnceEnabled(it) }
             )

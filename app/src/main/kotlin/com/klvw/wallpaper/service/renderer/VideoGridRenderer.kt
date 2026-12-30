@@ -14,6 +14,7 @@ import android.opengl.Matrix
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
 import android.view.SurfaceHolder
@@ -26,6 +27,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import com.klvw.wallpaper.data.model.ImageGrid
 import com.klvw.wallpaper.data.model.VideoGridStagger
+import com.klvw.wallpaper.data.model.VideoMinPlayHold
 import com.klvw.wallpaper.data.model.VideoSharpnessMode
 import com.klvw.wallpaper.data.model.WallpaperScaleMode
 import com.klvw.wallpaper.data.prefs.MediaDisplayOverride
@@ -85,6 +87,8 @@ class VideoGridRenderer(
     private var playOnce = false
     private var onPlaybackEnded: (() -> Unit)? = null
     private val playOnceEnded = AtomicBoolean(false)
+    /** Wall-clock start of this grid group (10s min-hold before play-once advance). */
+    @Volatile private var sourceStartedElapsedMs = 0L
     /**
      * After lead [replaceCellMedia] / restart, ignore STATE_ENDED until the new item reaches
      * READY/BUFFERING. Exo often emits a spurious ENDED for the previous item on setMediaItem;
@@ -202,6 +206,7 @@ class VideoGridRenderer(
         this.dualPressure = dualPressure
         playOnceEnded.set(false)
         awaitReadyAfterLeadReplace.set(false)
+        sourceStartedElapsedMs = SystemClock.elapsedRealtime()
 
         val size = ImageGrid.normalizeSize(gridSize)
         val (c, r) = ImageGrid.colsRows(size)
@@ -394,6 +399,8 @@ class VideoGridRenderer(
             restartLeadIfPlayOnceEnded()
             return true
         }
+        // New group: restart the 10s source hold clock.
+        sourceStartedElapsedMs = SystemClock.elapsedRealtime()
         val swapId = swapGeneration.incrementAndGet()
         changeIndexes.forEachIndexed { delayIndex, index ->
             val cell = cells[index]
@@ -519,6 +526,11 @@ class VideoGridRenderer(
                 }
                 if (awaitReadyAfterLeadReplace.get()) return
                 if (playbackState != Player.STATE_ENDED) return
+                // Short clips / short lead: loop until this group has been used ≥10s.
+                if (VideoMinPlayHold.stillHolding(sourceStartedElapsedMs)) {
+                    restartLeadIfPlayOnceEnded()
+                    return
+                }
                 notifyPlayOnceEnded(gen)
             }
         })
@@ -553,11 +565,26 @@ class VideoGridRenderer(
             false
         }
         if (!ended) return
+        restartLeadFromStart()
+    }
+
+    /**
+     * Restart lead from 0 without resetting the group min-hold clock.
+     * Public so the engine can recover if play-once advance is hold-blocked after ENDED.
+     */
+    fun restartLeadFromStartForMinHold() {
+        if (intentionalRelease) return
+        restartLeadFromStart()
+    }
+
+    private fun restartLeadFromStart() {
+        val lead = cells.firstOrNull() ?: return
+        val player = lead.player ?: return
         awaitReadyAfterLeadReplace.set(true)
         playOnceEnded.set(false)
         try {
             player.seekTo(0L)
-            player.repeatMode = Player.REPEAT_MODE_OFF
+            player.repeatMode = if (playOnce) Player.REPEAT_MODE_OFF else Player.REPEAT_MODE_ONE
             player.prepare()
             player.playWhenReady = !playbackPaused.get()
         } catch (_: Exception) {
