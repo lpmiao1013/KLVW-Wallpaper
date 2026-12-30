@@ -10,6 +10,7 @@ import com.klvw.wallpaper.aer.AerFolder
 import com.klvw.wallpaper.data.db.FolderEntity
 import com.klvw.wallpaper.data.model.FolderType
 import com.klvw.wallpaper.data.model.ImageGrid
+import com.klvw.wallpaper.data.model.VideoGridStagger
 import com.klvw.wallpaper.data.model.WallpaperItem
 import com.klvw.wallpaper.data.model.WallpaperTarget
 import coil3.SingletonImageLoader
@@ -75,6 +76,8 @@ data class WallpaperUiState(
     val rotateMismatchEnabled: Boolean = false,
     val rotateMismatchCw: Boolean = true,
     val videoSharpnessMode: String = "standard",
+    /** Global video-grid decoder stagger ms (1s…3s discrete). */
+    val videoGridStaggerMs: Long = VideoGridStagger.DEFAULT_MS,
     val doubleTapEnabled: Boolean = false,
     /** Global: videos play once then advance (per-file override can force). */
     val videoPlayOnceEnabled: Boolean = false,
@@ -356,6 +359,12 @@ class WallpaperViewModel @Inject constructor(
         viewModelScope.launch {
             prefs.videoSharpnessMode.collect { sharpness ->
                 _state.update { it.copy(videoSharpnessMode = sharpness) }
+            }
+        }
+
+        viewModelScope.launch {
+            prefs.videoGridStaggerMs.collect { ms ->
+                _state.update { it.copy(videoGridStaggerMs = ms) }
             }
         }
 
@@ -1915,6 +1924,10 @@ class WallpaperViewModel @Inject constructor(
 
     fun setVideoSharpnessMode(value: String) {
         viewModelScope.launch { prefs.setVideoSharpnessMode(value) }
+    }
+
+    fun setVideoGridStaggerMs(ms: Long) {
+        viewModelScope.launch { prefs.setVideoGridStaggerMs(ms) }
     }
 
     fun clearSharpnessLogs() {

@@ -59,7 +59,9 @@ private data class HomeCollectParams(
     val videoGridMode: String,
     val videoGridSize: Int,
     val videoGridCells: List<String>,
-    val overrides: Map<String, com.klvw.wallpaper.data.prefs.MediaDisplayOverride>
+    val overrides: Map<String, com.klvw.wallpaper.data.prefs.MediaDisplayOverride>,
+    val staggerMs: Long,
+    val dualPressure: Boolean
 )
 
 @AndroidEntryPoint
@@ -232,16 +234,31 @@ class KLVWallpaperService : WallpaperService() {
                     ) { mode, size, cells ->
                         Triple(mode, size, cells)
                     },
-                    prefs.rotateMismatchEnabled,
-                    prefs.rotateMismatchCw,
-                    prefs.videoSharpnessMode
-                ) { pack, grid, rotateEn, rotateCw, sharpness ->
+                    combine(
+                        prefs.rotateMismatchEnabled,
+                        prefs.rotateMismatchCw,
+                        prefs.videoSharpnessMode,
+                        prefs.videoGridStaggerMs
+                    ) { rotateEn, rotateCw, sharpness, stagger ->
+                        arrayOf(rotateEn, rotateCw, sharpness, stagger)
+                    },
+                    combine(
+                        prefs.effectiveVideoGridModeFlow(WallpaperTarget.LOCK),
+                        prefs.lockServiceActivated
+                    ) { lockMode, lockActive ->
+                        ImageGrid.isEnabled(lockMode) && lockActive
+                    }
+                ) { pack, grid, rotatePack, dualPressure ->
                     @Suppress("UNCHECKED_CAST")
                     val state = pack[0] as Pair<String?, Boolean>
                     val globalScale = pack[1] as String
                     @Suppress("UNCHECKED_CAST")
                     val ov = pack[2] as Map<String, com.klvw.wallpaper.data.prefs.MediaDisplayOverride>
                     val playOnceGlobal = pack[3] as Boolean
+                    val rotateEn = rotatePack[0] as Boolean
+                    val rotateCw = rotatePack[1] as Boolean
+                    val sharpness = rotatePack[2] as String
+                    val staggerMs = rotatePack[3] as Long
                     val uri = state.first
                     val scale = MediaDisplayOverrideStore.resolveScalePref(uri, globalScale, ov)
                     val rotateOv = MediaDisplayOverrideStore.rotateOverrideOf(uri, ov)
@@ -250,7 +267,7 @@ class KLVWallpaperService : WallpaperService() {
                     )
                     HomeCollectParams(
                         uri, state.second, scale, rotateOv, rotateEn, rotateCw, sharpness, playOnce,
-                        grid.first, grid.second, grid.third, ov
+                        grid.first, grid.second, grid.third, ov, staggerMs, dualPressure
                     )
                 }.distinctUntilChanged { a, b ->
                     // Image wallpaper must ignore video-grid pref noise (mode/size/cells),
@@ -269,7 +286,9 @@ class KLVWallpaperService : WallpaperService() {
                                 (
                                     a.videoGridMode == b.videoGridMode &&
                                         a.videoGridSize == b.videoGridSize &&
-                                        a.videoGridCells == b.videoGridCells
+                                        a.videoGridCells == b.videoGridCells &&
+                                        a.staggerMs == b.staggerMs &&
+                                        a.dualPressure == b.dualPressure
                                     )
                             )
                 }.collect { q ->
@@ -313,7 +332,9 @@ class KLVWallpaperService : WallpaperService() {
                                     sharpnessMode = sharpness,
                                     overrides = q.overrides,
                                     playOnce = q.playOnce,
-                                    onPlaybackEnded = endedCb
+                                    onPlaybackEnded = endedCb,
+                                    staggerMs = q.staggerMs,
+                                    dualPressure = q.dualPressure
                                 ) == true
                                 if (swapped) {
                                     try { videoRenderer?.releaseSuspending() } catch (_: Throwable) {}
@@ -337,7 +358,9 @@ class KLVWallpaperService : WallpaperService() {
                                                 sharpnessMode = sharpness,
                                                 overrides = q.overrides,
                                                 playOnce = q.playOnce,
-                                                onPlaybackEnded = endedCb
+                                                onPlaybackEnded = endedCb,
+                                                staggerMs = q.staggerMs,
+                                                dualPressure = q.dualPressure
                                             )
                                             true
                                         } catch (_: Throwable) {

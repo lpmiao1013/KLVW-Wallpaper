@@ -25,6 +25,7 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import com.klvw.wallpaper.data.model.ImageGrid
+import com.klvw.wallpaper.data.model.VideoGridStagger
 import com.klvw.wallpaper.data.model.VideoSharpnessMode
 import com.klvw.wallpaper.data.model.WallpaperScaleMode
 import com.klvw.wallpaper.data.prefs.MediaDisplayOverride
@@ -36,6 +37,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.resume
 import kotlin.math.max
+import kotlin.math.min
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -83,6 +85,15 @@ class VideoGridRenderer(
     private var playOnce = false
     private var onPlaybackEnded: (() -> Unit)? = null
     private val playOnceEnded = AtomicBoolean(false)
+    /**
+     * When true, new/staggered cell starts stay paused ([playWhenReady]=false).
+     * Prevents delayed [startCellPlayer] from undoing an earlier [pause].
+     */
+    private val playbackPaused = AtomicBoolean(false)
+    /** Global decoder start/swap stagger (shared home+lock preference). */
+    private var staggerMs: Long = VideoGridStagger.DEFAULT_MS
+    /** True when the peer screen also runs a video grid — clamp OES harder. */
+    private var dualPressure = false
 
     private var screenW = 0
     private var screenH = 0
@@ -111,8 +122,19 @@ class VideoGridRenderer(
 
     companion object {
         private const val TAG = "KLVW-VideoGrid"
-        /** Delay between starting / swapping each cell's decoder to flatten peaks. */
-        private const val STAGGER_MS = 1_500L
+
+        /** Same media identity for in-place skip (trim + decode-normalized string). */
+        fun sameMediaUri(a: Uri, b: Uri): Boolean {
+            if (a == b) return true
+            val sa = a.toString().trim()
+            val sb = b.toString().trim()
+            if (sa == sb) return true
+            return try {
+                Uri.decode(sa) == Uri.decode(sb)
+            } catch (_: Exception) {
+                false
+            }
+        }
 
         private val EXTRA_ROTATE_90_CW = floatArrayOf(
             0f, -1f, 0f, 0f,
@@ -155,7 +177,9 @@ class VideoGridRenderer(
         sharpnessMode: VideoSharpnessMode = VideoSharpnessMode.STANDARD,
         overrides: Map<String, MediaDisplayOverride> = emptyMap(),
         playOnce: Boolean = false,
-        onPlaybackEnded: (() -> Unit)? = null
+        onPlaybackEnded: (() -> Unit)? = null,
+        staggerMs: Long = VideoGridStagger.DEFAULT_MS,
+        dualPressure: Boolean = false
     ) {
         release()
         intentionalRelease = false
@@ -168,6 +192,8 @@ class VideoGridRenderer(
         this.overrides = overrides
         this.playOnce = playOnce
         this.onPlaybackEnded = onPlaybackEnded
+        this.staggerMs = VideoGridStagger.normalize(staggerMs)
+        this.dualPressure = dualPressure
         playOnceEnded.set(false)
 
         val size = ImageGrid.normalizeSize(gridSize)
@@ -201,10 +227,13 @@ class VideoGridRenderer(
                 setupGlProgramOnly()
                 val cellW = (screenW / cols).coerceAtLeast(1)
                 val cellH = (screenH / rows).coerceAtLeast(1)
-                val (bufW, bufH) = resolveOesBufferSize(sharpnessMode, cellW, cellH, cells.size)
+                val (bufW, bufH) = resolveOesBufferSize(
+                    sharpnessMode, cellW, cellH, cells.size, dualPressure
+                )
                 Log.i(
                     TAG,
-                    "grid ${cols}x${rows} egl=${screenW}x${screenH} cell=${cellW}x${cellH} oes=${bufW}x${bufH}"
+                    "grid ${cols}x${rows} egl=${screenW}x${screenH} cell=${cellW}x${cellH} " +
+                        "oes=${bufW}x${bufH} stagger=${staggerMs}ms dual=$dualPressure"
                 )
                 // Phase 1: GL surfaces only — unblock [load] quickly so wallpaper collect
                 // does not sit on IO while N codecs warm (that race often double-allocates).
@@ -257,6 +286,7 @@ class VideoGridRenderer(
             // Phase 2: stagger ExoPlayers off the await path (no Thread.sleep).
             val cellW = (screenW / cols).coerceAtLeast(1)
             val cellH = (screenH / rows).coerceAtLeast(1)
+            val step = staggerMs
             cells.forEachIndexed { index, cell ->
                 handler.postDelayed({
                     if (gen != generation.get() || intentionalRelease) return@postDelayed
@@ -266,7 +296,7 @@ class VideoGridRenderer(
                         Log.e(TAG, "cell player failed index=$index", t)
                         // Leave other cells; wallpaper stays up with partial grid.
                     }
-                }, index * STAGGER_MS)
+                }, index * step)
             }
         }
         done.await(8, java.util.concurrent.TimeUnit.SECONDS)
@@ -289,11 +319,14 @@ class VideoGridRenderer(
         sharpnessMode: VideoSharpnessMode = this.sharpnessMode,
         overrides: Map<String, MediaDisplayOverride> = this.overrides,
         playOnce: Boolean = this.playOnce,
-        onPlaybackEnded: (() -> Unit)? = this.onPlaybackEnded
+        onPlaybackEnded: (() -> Unit)? = this.onPlaybackEnded,
+        staggerMs: Long = this.staggerMs,
+        dualPressure: Boolean = this.dualPressure
     ): Boolean {
         if (!usingGlPath || intentionalRelease) return false
-        // OES default buffer was sized for the previous sharpness — rebuild if it changes.
+        // OES default buffer was sized for sharpness / dual pressure — rebuild if either changes.
         if (sharpnessMode != this.sharpnessMode) return false
+        if (dualPressure != this.dualPressure) return false
         val size = ImageGrid.normalizeSize(gridSize)
         val (c, r) = ImageGrid.colsRows(size)
         if (c != cols || r != rows || cells.size != c * r) return false
@@ -302,6 +335,7 @@ class VideoGridRenderer(
         val uris = cellUris.map { it.trim() }.filter { it.isNotEmpty() }
         if (uris.isEmpty()) return false
         val resolved = List(cells.size) { i -> uris[i % uris.size] }
+        val newUris = resolved.map { Uri.parse(it) }
         val handler = glHandler ?: return false
         val gen = generation.get()
 
@@ -311,26 +345,35 @@ class VideoGridRenderer(
         this.overrides = overrides
         this.playOnce = playOnce
         this.onPlaybackEnded = onPlaybackEnded
+        this.staggerMs = VideoGridStagger.normalize(staggerMs)
         playOnceEnded.set(false)
 
-        val swapId = swapGeneration.incrementAndGet()
         val cellW = (screenW / cols).coerceAtLeast(1)
         val cellH = (screenH / rows).coerceAtLeast(1)
-        var delayIndex = 0
+        val step = this.staggerMs
+        val changeIndexes = ArrayList<Int>(cells.size)
         cells.forEachIndexed { index, cell ->
-            val newUri = Uri.parse(resolved[index])
-            val same = cell.uri == newUri
-            cell.uri = newUri
-            if (same) {
-                // Still refresh repeat mode for play-once toggles.
+            val newUri = newUris[index]
+            if (sameMediaUri(cell.uri, newUri)) {
+                cell.uri = newUri // normalize encoded/trimmed form without re-prepare
+                // Still refresh repeat mode for play-once toggles; keep decoder warm.
                 try {
                     cell.player?.repeatMode =
                         if (playOnce) Player.REPEAT_MODE_OFF else Player.REPEAT_MODE_ONE
                 } catch (_: Exception) {
                 }
-                return@forEachIndexed
+            } else {
+                cell.uri = newUri
+                changeIndexes.add(index)
             }
-            val slot = delayIndex++
+        }
+        if (changeIndexes.isEmpty()) {
+            Log.i(TAG, "in-place skip all ${cells.size} cells (same URI)")
+            return true
+        }
+        val swapId = swapGeneration.incrementAndGet()
+        changeIndexes.forEachIndexed { delayIndex, index ->
+            val cell = cells[index]
             handler.postDelayed({
                 if (intentionalRelease ||
                     gen != generation.get() ||
@@ -343,9 +386,12 @@ class VideoGridRenderer(
                 } catch (t: Throwable) {
                     Log.e(TAG, "cell swap failed index=$index", t)
                 }
-            }, slot * STAGGER_MS)
+            }, delayIndex * step)
         }
-        Log.i(TAG, "in-place swap cells=${delayIndex}/${cells.size} stagger=${STAGGER_MS}ms")
+        Log.i(
+            TAG,
+            "in-place swap cells=${changeIndexes.size}/${cells.size} stagger=${step}ms"
+        )
         return true
     }
 
@@ -366,7 +412,7 @@ class VideoGridRenderer(
         player.repeatMode = if (playOnce) Player.REPEAT_MODE_OFF else Player.REPEAT_MODE_ONE
         player.setMediaItem(MediaItem.fromUri(cell.uri), 0L)
         player.prepare()
-        player.playWhenReady = true
+        player.playWhenReady = !playbackPaused.get()
     }
 
     private fun startCellPlayer(
@@ -435,7 +481,7 @@ class VideoGridRenderer(
             }
         })
         exo.prepare()
-        exo.playWhenReady = true
+        exo.playWhenReady = !playbackPaused.get()
         cell.player = exo
     }
 
@@ -455,14 +501,16 @@ class VideoGridRenderer(
     }
 
     /**
-     * Per-cell OES buffer: never exceed cell pixels; clamp harder when many cells.
+     * Per-cell OES buffer: never exceed cell pixels; clamp harder when many cells
+     * or when home+lock video grids are both likely active ([dualPressure]).
      * Note: HW decoder may still allocate near source resolution — this mainly caps GPU side.
      */
     private fun resolveOesBufferSize(
         mode: VideoSharpnessMode,
         cellW: Int,
         cellH: Int,
-        cellCount: Int
+        cellCount: Int,
+        dualPressure: Boolean
     ): Pair<Int, Int> {
         val cw = cellW.coerceAtLeast(1)
         val ch = cellH.coerceAtLeast(1)
@@ -472,24 +520,42 @@ class VideoGridRenderer(
             VideoSharpnessMode.QUALITY -> 720
         }
         // 4/6/8 cells: keep each OES smaller — multi-decoder is the LMK driver.
-        val maxEdge = when {
-            cellCount >= 8 -> minOf(baseEdge, 360)
-            cellCount >= 6 -> minOf(baseEdge, 420)
-            cellCount >= 4 -> minOf(baseEdge, 480)
-            else -> baseEdge
+        val tierCap = when {
+            cellCount >= 8 -> 360
+            cellCount >= 6 -> 420
+            cellCount >= 4 -> 480
+            else -> Int.MAX_VALUE
         }
+        // Dual open: step down one more tier instead of auto-raising stagger.
+        val dualCap = if (dualPressure) {
+            when {
+                cellCount >= 8 -> 288
+                cellCount >= 6 -> 320
+                cellCount >= 4 -> 360
+                else -> 480
+            }
+        } else {
+            Int.MAX_VALUE
+        }
+        val maxEdge = min(baseEdge, min(tierCap, dualCap))
         val longEdge = max(cw, ch)
         if (longEdge <= maxEdge) return cw to ch
         val scale = maxEdge.toFloat() / longEdge.toFloat()
         return max(1, (cw * scale).toInt()) to max(1, (ch * scale).toInt())
     }
 
-    fun pause() = glHandler?.post {
-        cells.forEach { try { it.player?.pause() } catch (_: Exception) {} }
+    fun pause() {
+        playbackPaused.set(true)
+        glHandler?.post {
+            cells.forEach { try { it.player?.pause() } catch (_: Exception) {} }
+        }
     }
 
-    fun resume() = glHandler?.post {
-        cells.forEach { try { it.player?.play() } catch (_: Exception) {} }
+    fun resume() {
+        playbackPaused.set(false)
+        glHandler?.post {
+            cells.forEach { try { it.player?.play() } catch (_: Exception) {} }
+        }
     }
 
     fun detachSurface() {
@@ -539,6 +605,7 @@ class VideoGridRenderer(
 
     fun release() {
         intentionalRelease = true
+        playbackPaused.set(false)
         generation.incrementAndGet()
         swapGeneration.incrementAndGet()
         onPlaybackEnded = null
@@ -564,6 +631,7 @@ class VideoGridRenderer(
 
     suspend fun releaseSuspending() {
         intentionalRelease = true
+        playbackPaused.set(false)
         generation.incrementAndGet()
         swapGeneration.incrementAndGet()
         onPlaybackEnded = null
