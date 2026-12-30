@@ -1,0 +1,6 @@
+{
+  // fwcd Kotlin Language Server 在本机无 JAVA_HOME、且对 Android Gradle 不稳定，
+  // 会反复崩溃弹出 “server crashed 5 times”。语法高亮仍可用，分析请用 Android Studio / CI。
+  "kotlin.languageServer.enabled": false,
+  "kotlin.debugAdapter.enabled": false
+}
