@@ -7,6 +7,8 @@ import com.klvw.wallpaper.data.model.WallpaperTarget
 import com.klvw.wallpaper.data.prefs.SettingsPreferences
 import com.klvw.wallpaper.data.prefs.ShuffleHistoryManager
 import com.klvw.wallpaper.data.repository.FolderRepository
+import com.klvw.wallpaper.data.repository.ImageGridApplier
+import com.klvw.wallpaper.data.repository.VideoGridApplier
 import com.klvw.wallpaper.data.repository.WallpaperRepository
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -23,7 +25,9 @@ class PresetManager @Inject constructor(
     private val prefs: SettingsPreferences,
     private val wallpaperRepository: WallpaperRepository,
     private val folderRepository: FolderRepository,
-    private val shuffleHistoryManager: ShuffleHistoryManager
+    private val shuffleHistoryManager: ShuffleHistoryManager,
+    private val imageGridApplier: ImageGridApplier,
+    private val videoGridApplier: VideoGridApplier
 ) {
     suspend fun isActive(): Boolean = prefs.presetEnabled.first()
 
@@ -63,13 +67,16 @@ class PresetManager @Inject constructor(
         if (history != null) {
             prefs.setScheduleActiveGroupId(history.scheduleActiveGroupId)
             prefs.setScheduleEnabled(history.scheduleEnabled)
-            if (!history.scheduleEnabled) {
-                if (!history.homeUri.isNullOrBlank()) {
-                    prefs.setHomeWallpaper(history.homeUri, history.homeIsVideo)
-                }
-                if (!history.lockUri.isNullOrBlank()) {
-                    prefs.setLockWallpaper(history.lockUri, history.lockIsVideo)
-                }
+            // Always restore wallpaper URIs so lock does not keep the preset pick.
+            // (Previously skipped when schedule was on → lock stayed on preset folder media.)
+            if (!history.homeUri.isNullOrBlank()) {
+                prefs.setHomeWallpaper(history.homeUri, history.homeIsVideo)
+            }
+            if (!history.lockUri.isNullOrBlank()) {
+                prefs.setLockWallpaper(history.lockUri, history.lockIsVideo)
+            } else {
+                // No explicit lock before preset — clear so engine falls back to home.
+                prefs.clearLockWallpaper()
             }
         }
         return null
@@ -158,6 +165,23 @@ class PresetManager @Inject constructor(
         val type = if (isVideo) FolderType.VIDEO else FolderType.IMAGE
         val label = if (target == WallpaperTarget.LOCK) "锁屏" else "桌面"
         if (source == "folder") {
+            // Preset already active — appliers honor per-slot grid override over global.
+            val gridOk = if (isVideo) {
+                videoGridApplier.isEnabled(target) &&
+                    videoGridApplier.tryApplyFromPicker(
+                        target = target,
+                        preferManual = false,
+                        folderUriHint = uri
+                    )
+            } else {
+                imageGridApplier.isEnabled(target) &&
+                    imageGridApplier.tryApplyFromPicker(
+                        target = target,
+                        preferManual = false,
+                        folderUriHint = uri
+                    )
+            }
+            if (gridOk) return null
             val items = folderRepository.getItemsFromFolder(uri, type)
             val item = shuffleHistoryManager.pickNext(items, uri, type)
                 ?: return "预设${slot}${label}文件夹为空"

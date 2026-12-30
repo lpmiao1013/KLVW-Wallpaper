@@ -1828,6 +1828,15 @@ class WallpaperViewModel @Inject constructor(
         viewModelScope.launch { prefs.setPresetLockSource(slot, source) }
     }
 
+    /** null = follow global grid; true = force on; false = force off. */
+    fun setPresetHomeGridEnabled(slot: Int, enabled: Boolean?) {
+        viewModelScope.launch { prefs.setPresetHomeGridEnabled(slot, enabled) }
+    }
+
+    fun setPresetLockGridEnabled(slot: Int, enabled: Boolean?) {
+        viewModelScope.launch { prefs.setPresetLockGridEnabled(slot, enabled) }
+    }
+
     fun enablePreset(slot: Int, onResult: (String?) -> Unit = {}) {
         viewModelScope.launch {
             val err = presetManager.enable(slot)

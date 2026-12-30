@@ -26,10 +26,10 @@ class VideoGridApplier @Inject constructor(
     private val shuffleHistoryManager: ShuffleHistoryManager,
     private val scheduleManager: ScheduleManager
 ) {
-    /** True when [target] (HOME/LOCK) has video grid enabled. */
+    /** True when [target] (HOME/LOCK) has video grid enabled (preset override > global). */
     suspend fun isEnabled(target: WallpaperTarget): Boolean {
         val screen = screenOf(target) ?: return false
-        return ImageGrid.isEnabled(prefs.videoGridMode(screen).first())
+        return ImageGrid.isEnabled(prefs.effectiveVideoGridMode(screen))
     }
 
     /**
@@ -40,7 +40,7 @@ class VideoGridApplier @Inject constructor(
      */
     suspend fun tryAdvance(target: WallpaperTarget, fromDoubleTap: Boolean = false): Boolean {
         val screen = screenOf(target) ?: return false
-        val mode = ImageGrid.normalizeMode(prefs.videoGridMode(screen).first())
+        val mode = ImageGrid.normalizeMode(prefs.effectiveVideoGridMode(screen))
         if (mode == ImageGrid.MODE_OFF) return false
         if (mode == ImageGrid.MODE_MANUAL && !fromDoubleTap) {
             return true
@@ -117,7 +117,7 @@ class VideoGridApplier @Inject constructor(
         manualUris: List<String>? = null,
         folderUriHint: String? = null
     ): Boolean {
-        val mode = ImageGrid.normalizeMode(prefs.videoGridMode(target).first())
+        val mode = ImageGrid.normalizeMode(prefs.effectiveVideoGridMode(target))
         if (mode == ImageGrid.MODE_OFF) return false
 
         val folderUri = folderUriHint?.takeIf { it.isNotBlank() }

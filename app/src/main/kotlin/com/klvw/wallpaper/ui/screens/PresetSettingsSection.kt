@@ -93,7 +93,7 @@ fun PresetSettingsSection(viewModel: WallpaperViewModel) {
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text(
-            "最多三套预设，同时只能启用一套。启用后覆盖时段与普通模式；切换套不恢复历史，关闭才恢复。每屏可选「文件」或「文件夹」。",
+            "最多三套预设，同时只能启用一套。启用后覆盖时段与普通模式；切换套不恢复历史，关闭才恢复。每屏可选「文件」或「文件夹」，并可单独设宫格开/关（优先于全局宫格设置）。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -176,11 +176,13 @@ fun PresetSettingsSection(viewModel: WallpaperViewModel) {
             isVideo = cfg.homeIsVideo,
             source = cfg.homeSource,
             uri = cfg.homeUri,
+            gridEnabled = cfg.homeGridEnabled,
             folders = if (cfg.homeIsVideo) state.videoFolders else state.imageFolders,
             onSelectImage = { viewModel.setPresetHomeMedia(editingSlot, isVideo = false) },
             onSelectVideo = { viewModel.setPresetHomeMedia(editingSlot, isVideo = true) },
             onSourceFile = { viewModel.setPresetHomeSource(editingSlot, "file") },
             onSourceFolder = { viewModel.setPresetHomeSource(editingSlot, "folder") },
+            onGridEnabled = { viewModel.setPresetHomeGridEnabled(editingSlot, it) },
             onPickFile = {
                 pickTarget = "home"
                 filePicker.launch(mimeFor(cfg.homeIsVideo))
@@ -200,11 +202,13 @@ fun PresetSettingsSection(viewModel: WallpaperViewModel) {
             isVideo = cfg.lockIsVideo,
             source = cfg.lockSource,
             uri = cfg.lockUri,
+            gridEnabled = cfg.lockGridEnabled,
             folders = if (cfg.lockIsVideo) state.videoFolders else state.imageFolders,
             onSelectImage = { viewModel.setPresetLockMedia(editingSlot, isVideo = false) },
             onSelectVideo = { viewModel.setPresetLockMedia(editingSlot, isVideo = true) },
             onSourceFile = { viewModel.setPresetLockSource(editingSlot, "file") },
             onSourceFolder = { viewModel.setPresetLockSource(editingSlot, "folder") },
+            onGridEnabled = { viewModel.setPresetLockGridEnabled(editingSlot, it) },
             onPickFile = {
                 pickTarget = "lock"
                 filePicker.launch(mimeFor(cfg.lockIsVideo))
@@ -296,11 +300,13 @@ private fun PresetScreenBlock(
     isVideo: Boolean,
     source: String,
     uri: String?,
+    gridEnabled: Boolean?,
     folders: List<FolderEntity>,
     onSelectImage: () -> Unit,
     onSelectVideo: () -> Unit,
     onSourceFile: () -> Unit,
     onSourceFolder: () -> Unit,
+    onGridEnabled: (Boolean?) -> Unit,
     onPickFile: () -> Unit,
     onPickFolder: (String) -> Unit,
     onClear: () -> Unit
@@ -342,6 +348,28 @@ private fun PresetScreenBlock(
                         Text("文件夹")
                     }
                 }
+            )
+        }
+        Text(
+            "宫格（优先于全局设置）",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(
+                selected = gridEnabled == null,
+                onClick = { onGridEnabled(null) },
+                label = { Text("跟随全局") }
+            )
+            FilterChip(
+                selected = gridEnabled == true,
+                onClick = { onGridEnabled(true) },
+                label = { Text("开") }
+            )
+            FilterChip(
+                selected = gridEnabled == false,
+                onClick = { onGridEnabled(false) },
+                label = { Text("关") }
             )
         }
 
