@@ -86,6 +86,12 @@ class VideoGridRenderer(
     private var onPlaybackEnded: (() -> Unit)? = null
     private val playOnceEnded = AtomicBoolean(false)
     /**
+     * After lead [replaceCellMedia] / restart, ignore STATE_ENDED until the new item reaches
+     * READY/BUFFERING. Exo often emits a spurious ENDED for the previous item on setMediaItem;
+     * clearing via handler.post alone can race and still eat [playOnceEnded].
+     */
+    private val awaitReadyAfterLeadReplace = AtomicBoolean(false)
+    /**
      * When true, new/staggered cell starts stay paused ([playWhenReady]=false).
      * Prevents delayed [startCellPlayer] from undoing an earlier [pause].
      */
@@ -195,6 +201,7 @@ class VideoGridRenderer(
         this.staggerMs = VideoGridStagger.normalize(staggerMs)
         this.dualPressure = dualPressure
         playOnceEnded.set(false)
+        awaitReadyAfterLeadReplace.set(false)
 
         val size = ImageGrid.normalizeSize(gridSize)
         val (c, r) = ImageGrid.colsRows(size)
@@ -382,6 +389,9 @@ class VideoGridRenderer(
                 "in-place skip swap (same or pending-start only) " +
                     "pendingUriUpdates=$pendingStartsUpdated/${cells.size}"
             )
+            // Same URIs while lead already ENDED: no new ENDED will fire — restart lead
+            // so play-once can complete again (avoids latch stuck after a no-op apply).
+            restartLeadIfPlayOnceEnded()
             return true
         }
         val swapId = swapGeneration.incrementAndGet()
@@ -423,10 +433,20 @@ class VideoGridRenderer(
             return
         }
         // Reuse decoder instance where possible — avoid stop()/release of the player.
-        player.repeatMode = if (playOnce) Player.REPEAT_MODE_OFF else Player.REPEAT_MODE_ONE
-        player.setMediaItem(MediaItem.fromUri(cell.uri), 0L)
-        player.prepare()
-        player.playWhenReady = !playbackPaused.get()
+        // Lead only: arm await-READY so a spurious old-item ENDED cannot latch play-once.
+        if (isLead) {
+            awaitReadyAfterLeadReplace.set(true)
+            playOnceEnded.set(false)
+        }
+        try {
+            player.repeatMode = if (playOnce) Player.REPEAT_MODE_OFF else Player.REPEAT_MODE_ONE
+            player.setMediaItem(MediaItem.fromUri(cell.uri), 0L)
+            player.prepare()
+            player.playWhenReady = !playbackPaused.get()
+        } catch (t: Throwable) {
+            if (isLead) awaitReadyAfterLeadReplace.set(false)
+            throw t
+        }
     }
 
     private fun startCellPlayer(
@@ -490,6 +510,14 @@ class VideoGridRenderer(
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (!isLead || intentionalRelease) return
+                if (playbackState == Player.STATE_READY ||
+                    playbackState == Player.STATE_BUFFERING
+                ) {
+                    if (awaitReadyAfterLeadReplace.compareAndSet(true, false)) {
+                        playOnceEnded.set(false)
+                    }
+                }
+                if (awaitReadyAfterLeadReplace.get()) return
                 if (playbackState != Player.STATE_ENDED) return
                 notifyPlayOnceEnded(gen)
             }
@@ -502,6 +530,7 @@ class VideoGridRenderer(
     /** Deliver on main looper (same as [VideoRenderer]) so Engine can launch work safely. */
     private fun notifyPlayOnceEnded(gen: Int) {
         if (!playOnce || intentionalRelease) return
+        if (awaitReadyAfterLeadReplace.get()) return
         if (gen != generation.get()) return
         if (!playOnceEnded.compareAndSet(false, true)) return
         val cb = onPlaybackEnded ?: return
@@ -511,6 +540,28 @@ class VideoGridRenderer(
                 cb()
             } catch (_: Throwable) {
             }
+        }
+    }
+
+    private fun restartLeadIfPlayOnceEnded() {
+        if (!playOnce || intentionalRelease) return
+        val lead = cells.firstOrNull() ?: return
+        val player = lead.player ?: return
+        val ended = try {
+            player.playbackState == Player.STATE_ENDED
+        } catch (_: Exception) {
+            false
+        }
+        if (!ended) return
+        awaitReadyAfterLeadReplace.set(true)
+        playOnceEnded.set(false)
+        try {
+            player.seekTo(0L)
+            player.repeatMode = Player.REPEAT_MODE_OFF
+            player.prepare()
+            player.playWhenReady = !playbackPaused.get()
+        } catch (_: Exception) {
+            awaitReadyAfterLeadReplace.set(false)
         }
     }
 
@@ -624,6 +675,7 @@ class VideoGridRenderer(
         swapGeneration.incrementAndGet()
         onPlaybackEnded = null
         playOnceEnded.set(false)
+        awaitReadyAfterLeadReplace.set(false)
         val handler = glHandler
         val thread = glThread
         glHandler = null
@@ -650,6 +702,7 @@ class VideoGridRenderer(
         swapGeneration.incrementAndGet()
         onPlaybackEnded = null
         playOnceEnded.set(false)
+        awaitReadyAfterLeadReplace.set(false)
         val handler = glHandler
         val thread = glThread
         glHandler = null

@@ -11,8 +11,11 @@ import com.klvw.wallpaper.data.model.WallpaperTarget
 import com.klvw.wallpaper.data.prefs.SettingsPreferences
 import com.klvw.wallpaper.data.prefs.ShuffleHistoryManager
 import com.klvw.wallpaper.data.repository.FolderRepository
+import com.klvw.wallpaper.data.repository.ImageGridApplier
+import com.klvw.wallpaper.data.repository.VideoGridApplier
 import com.klvw.wallpaper.data.repository.WallpaperRepository
 import com.klvw.wallpaper.scheme.WallpaperSchemeResolver
+import dagger.Lazy
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -27,6 +30,9 @@ import kotlinx.coroutines.launch
 /**
  * Daily time-window schedule: at each boundary, pickNext from the window's folder
  * and realign image/video mutex for that screen. Independent of [SettingsPreferences.appEnabled].
+ *
+ * Grid appliers are [Lazy] to avoid a Hilt cycle with
+ * ScheduleManager ← GridApplier ← ScheduleManager.resolveFolderUri.
  */
 @Singleton
 class ScheduleManager @Inject constructor(
@@ -35,7 +41,9 @@ class ScheduleManager @Inject constructor(
     private val folderRepository: FolderRepository,
     private val wallpaperRepository: WallpaperRepository,
     private val shuffleHistoryManager: ShuffleHistoryManager,
-    private val schemeResolver: WallpaperSchemeResolver
+    private val schemeResolver: WallpaperSchemeResolver,
+    private val imageGridApplier: Lazy<ImageGridApplier>,
+    private val videoGridApplier: Lazy<VideoGridApplier>
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -187,9 +195,34 @@ class ScheduleManager @Inject constructor(
     }
 
     private suspend fun pickAndSet(rule: ScheduleRule) {
+        val target = rule.target
+        // Honor image/video grid when enabled — same as preset folder apply.
+        // preferManual=false: window change always draws a fresh group from this folder.
+        val gridOk = when (rule.media) {
+            FolderType.IMAGE -> {
+                val applier = imageGridApplier.get()
+                applier.isEnabled(target) &&
+                    applier.tryApplyFromPicker(
+                        target = target,
+                        preferManual = false,
+                        folderUriHint = rule.folderUri
+                    )
+            }
+            FolderType.VIDEO -> {
+                val applier = videoGridApplier.get()
+                applier.isEnabled(target) &&
+                    applier.tryApplyFromPicker(
+                        target = target,
+                        preferManual = false,
+                        folderUriHint = rule.folderUri
+                    )
+            }
+            else -> false
+        }
+        if (gridOk) return
         val items = folderRepository.getItemsFromFolder(rule.folderUri, rule.media)
         val item = shuffleHistoryManager.pickNext(items, rule.folderUri, rule.media) ?: return
-        wallpaperRepository.setWallpaper(item, rule.target)
+        wallpaperRepository.setWallpaper(item, target)
     }
 
     suspend fun rescheduleAlarms() {
