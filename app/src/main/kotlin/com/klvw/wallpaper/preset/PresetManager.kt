@@ -10,6 +10,7 @@ import com.klvw.wallpaper.data.repository.FolderRepository
 import com.klvw.wallpaper.data.repository.ImageGridApplier
 import com.klvw.wallpaper.data.repository.VideoGridApplier
 import com.klvw.wallpaper.data.repository.WallpaperRepository
+import dagger.Lazy
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.flow.first
@@ -19,6 +20,9 @@ import org.json.JSONObject
  * Highest-priority scene presets: up to [PresetSlotConfig.SLOT_COUNT] slots, mutually exclusive.
  * When any slot is active, schedule auto-apply is suspended; timers / double-tap / scale still work.
  * Folder source also feeds [resolveFolderUri] for timers while preset is on.
+ *
+ * Grid appliers are [Lazy] to break Hilt cycle:
+ * PresetManager → GridApplier → ScheduleManager → SchemeResolver → PresetManager.
  */
 @Singleton
 class PresetManager @Inject constructor(
@@ -26,8 +30,8 @@ class PresetManager @Inject constructor(
     private val wallpaperRepository: WallpaperRepository,
     private val folderRepository: FolderRepository,
     private val shuffleHistoryManager: ShuffleHistoryManager,
-    private val imageGridApplier: ImageGridApplier,
-    private val videoGridApplier: VideoGridApplier
+    private val imageGridApplier: Lazy<ImageGridApplier>,
+    private val videoGridApplier: Lazy<VideoGridApplier>
 ) {
     suspend fun isActive(): Boolean = prefs.presetEnabled.first()
 
@@ -167,15 +171,17 @@ class PresetManager @Inject constructor(
         if (source == "folder") {
             // Preset already active — appliers honor per-slot grid override over global.
             val gridOk = if (isVideo) {
-                videoGridApplier.isEnabled(target) &&
-                    videoGridApplier.tryApplyFromPicker(
+                val applier = videoGridApplier.get()
+                applier.isEnabled(target) &&
+                    applier.tryApplyFromPicker(
                         target = target,
                         preferManual = false,
                         folderUriHint = uri
                     )
             } else {
-                imageGridApplier.isEnabled(target) &&
-                    imageGridApplier.tryApplyFromPicker(
+                val applier = imageGridApplier.get()
+                applier.isEnabled(target) &&
+                    applier.tryApplyFromPicker(
                         target = target,
                         preferManual = false,
                         folderUriHint = uri
