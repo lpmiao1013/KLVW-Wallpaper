@@ -114,6 +114,9 @@ class MediaDisplayOverrideStore @Inject constructor(
             overrides: Map<String, MediaDisplayOverride>
         ): String {
             if (fileUri.isNullOrBlank()) return globalScale
+            // Grid collage is already laid out per-cell; never stretch the composite
+            // (Surface vs metrics mismatch + stale "stretch" overrides caused intermittent deformation).
+            if (fileUri.contains("grid_collage")) return "fill"
             val override = overrides[fileUri]?.scaleMode?.takeIf { it.isNotBlank() } ?: return globalScale
             return WallpaperScaleMode.fromPref(override).prefValue
         }

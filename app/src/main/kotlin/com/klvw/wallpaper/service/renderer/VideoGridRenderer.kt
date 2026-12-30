@@ -13,6 +13,7 @@ import android.opengl.GLES20
 import android.opengl.Matrix
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Looper
 import android.util.Log
 import android.view.Surface
 import android.view.SurfaceHolder
@@ -428,18 +429,29 @@ class VideoGridRenderer(
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (!isLead || !playOnce || intentionalRelease) return
+                if (!isLead || intentionalRelease) return
                 if (playbackState != Player.STATE_ENDED) return
-                if (!playOnceEnded.compareAndSet(false, true)) return
-                val cb = onPlaybackEnded ?: return
-                handler.post {
-                    if (gen == generation.get() && !intentionalRelease) cb()
-                }
+                notifyPlayOnceEnded(gen)
             }
         })
         exo.prepare()
         exo.playWhenReady = true
         cell.player = exo
+    }
+
+    /** Deliver on main looper (same as [VideoRenderer]) so Engine can launch work safely. */
+    private fun notifyPlayOnceEnded(gen: Int) {
+        if (!playOnce || intentionalRelease) return
+        if (gen != generation.get()) return
+        if (!playOnceEnded.compareAndSet(false, true)) return
+        val cb = onPlaybackEnded ?: return
+        Handler(Looper.getMainLooper()).post {
+            if (gen != generation.get() || intentionalRelease) return@post
+            try {
+                cb()
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     /**
