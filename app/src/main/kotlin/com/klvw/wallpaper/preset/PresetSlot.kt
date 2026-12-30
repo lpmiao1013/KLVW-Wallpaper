@@ -1,5 +1,6 @@
 package com.klvw.wallpaper.preset
 
+import com.klvw.wallpaper.data.model.ImageGrid
 import org.json.JSONObject
 
 /** One scene-preset configuration (home + lock). Slot ids are 1..[SLOT_COUNT]. */
@@ -7,9 +8,16 @@ data class PresetSlotConfig(
     val homeUri: String? = null,
     val homeIsVideo: Boolean = false,
     val homeSource: String = "file",
+    /**
+     * Per-screen grid override while this preset is active (priority above global):
+     * null = follow global image/video grid; true = force on (auto if global off);
+     * false = force off.
+     */
+    val homeGridEnabled: Boolean? = null,
     val lockUri: String? = null,
     val lockIsVideo: Boolean = false,
-    val lockSource: String = "file"
+    val lockSource: String = "file",
+    val lockGridEnabled: Boolean? = null
 ) {
     fun isEmpty(): Boolean =
         homeUri.isNullOrBlank() && lockUri.isNullOrBlank()
@@ -18,9 +26,13 @@ data class PresetSlotConfig(
         put("homeUri", homeUri ?: JSONObject.NULL)
         put("homeIsVideo", homeIsVideo)
         put("homeSource", homeSource.ifBlank { "file" })
+        if (homeGridEnabled == null) put("homeGridEnabled", JSONObject.NULL)
+        else put("homeGridEnabled", homeGridEnabled)
         put("lockUri", lockUri ?: JSONObject.NULL)
         put("lockIsVideo", lockIsVideo)
         put("lockSource", lockSource.ifBlank { "file" })
+        if (lockGridEnabled == null) put("lockGridEnabled", JSONObject.NULL)
+        else put("lockGridEnabled", lockGridEnabled)
     }
 
     companion object {
@@ -30,18 +42,34 @@ data class PresetSlotConfig(
         fun normalizeSlot(slot: Int): Int =
             if (slot in SLOT_IDS) slot else 1
 
+        /**
+         * Resolve effective grid mode: preset override (when non-null) wins over [globalMode].
+         */
+        fun effectiveGridMode(globalMode: String, presetOverride: Boolean?): String {
+            val global = ImageGrid.normalizeMode(globalMode)
+            return when (presetOverride) {
+                false -> ImageGrid.MODE_OFF
+                true -> if (ImageGrid.isEnabled(global)) global else ImageGrid.MODE_AUTO
+                null -> global
+            }
+        }
+
         fun fromJson(o: JSONObject?): PresetSlotConfig {
             if (o == null) return PresetSlotConfig()
             fun strOrNull(key: String): String? =
                 if (o.isNull(key)) null
                 else o.optString(key).takeIf { it.isNotBlank() && it != "null" }
+            fun boolOrNull(key: String): Boolean? =
+                if (!o.has(key) || o.isNull(key)) null else o.optBoolean(key)
             return PresetSlotConfig(
                 homeUri = strOrNull("homeUri"),
                 homeIsVideo = o.optBoolean("homeIsVideo", false),
                 homeSource = o.optString("homeSource", "file").ifBlank { "file" },
+                homeGridEnabled = boolOrNull("homeGridEnabled"),
                 lockUri = strOrNull("lockUri"),
                 lockIsVideo = o.optBoolean("lockIsVideo", false),
-                lockSource = o.optString("lockSource", "file").ifBlank { "file" }
+                lockSource = o.optString("lockSource", "file").ifBlank { "file" },
+                lockGridEnabled = boolOrNull("lockGridEnabled")
             )
         }
 

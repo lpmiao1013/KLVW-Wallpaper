@@ -79,6 +79,9 @@ class VideoGridRenderer(
     private var rotateMismatchEnabled = false
     private var rotateMismatchCw = true
     private var overrides: Map<String, MediaDisplayOverride> = emptyMap()
+    private var playOnce = false
+    private var onPlaybackEnded: (() -> Unit)? = null
+    private val playOnceEnded = AtomicBoolean(false)
 
     private var screenW = 0
     private var screenH = 0
@@ -108,7 +111,7 @@ class VideoGridRenderer(
     companion object {
         private const val TAG = "KLVW-VideoGrid"
         /** Delay between starting / swapping each cell's decoder to flatten peaks. */
-        private const val STAGGER_MS = 850L
+        private const val STAGGER_MS = 1_500L
 
         private val EXTRA_ROTATE_90_CW = floatArrayOf(
             0f, -1f, 0f, 0f,
@@ -149,7 +152,9 @@ class VideoGridRenderer(
         rotateMismatchEnabled: Boolean = false,
         rotateMismatchCw: Boolean = true,
         sharpnessMode: VideoSharpnessMode = VideoSharpnessMode.STANDARD,
-        overrides: Map<String, MediaDisplayOverride> = emptyMap()
+        overrides: Map<String, MediaDisplayOverride> = emptyMap(),
+        playOnce: Boolean = false,
+        onPlaybackEnded: (() -> Unit)? = null
     ) {
         release()
         intentionalRelease = false
@@ -160,6 +165,9 @@ class VideoGridRenderer(
         this.rotateMismatchEnabled = rotateMismatchEnabled
         this.rotateMismatchCw = rotateMismatchCw
         this.overrides = overrides
+        this.playOnce = playOnce
+        this.onPlaybackEnded = onPlaybackEnded
+        playOnceEnded.set(false)
 
         val size = ImageGrid.normalizeSize(gridSize)
         val (c, r) = ImageGrid.colsRows(size)
@@ -252,7 +260,7 @@ class VideoGridRenderer(
                 handler.postDelayed({
                     if (gen != generation.get() || intentionalRelease) return@postDelayed
                     try {
-                        startCellPlayer(cell, cellW, cellH, gen, handler)
+                        startCellPlayer(cell, cellW, cellH, gen, handler, isLead = index == 0)
                     } catch (t: Throwable) {
                         Log.e(TAG, "cell player failed index=$index", t)
                         // Leave other cells; wallpaper stays up with partial grid.
@@ -278,7 +286,9 @@ class VideoGridRenderer(
         rotateMismatchEnabled: Boolean = this.rotateMismatchEnabled,
         rotateMismatchCw: Boolean = this.rotateMismatchCw,
         sharpnessMode: VideoSharpnessMode = this.sharpnessMode,
-        overrides: Map<String, MediaDisplayOverride> = this.overrides
+        overrides: Map<String, MediaDisplayOverride> = this.overrides,
+        playOnce: Boolean = this.playOnce,
+        onPlaybackEnded: (() -> Unit)? = this.onPlaybackEnded
     ): Boolean {
         if (!usingGlPath || intentionalRelease) return false
         // OES default buffer was sized for the previous sharpness — rebuild if it changes.
@@ -298,6 +308,9 @@ class VideoGridRenderer(
         this.rotateMismatchEnabled = rotateMismatchEnabled
         this.rotateMismatchCw = rotateMismatchCw
         this.overrides = overrides
+        this.playOnce = playOnce
+        this.onPlaybackEnded = onPlaybackEnded
+        playOnceEnded.set(false)
 
         val swapId = swapGeneration.incrementAndGet()
         val cellW = (screenW / cols).coerceAtLeast(1)
@@ -305,8 +318,17 @@ class VideoGridRenderer(
         var delayIndex = 0
         cells.forEachIndexed { index, cell ->
             val newUri = Uri.parse(resolved[index])
-            if (cell.uri == newUri) return@forEachIndexed
+            val same = cell.uri == newUri
             cell.uri = newUri
+            if (same) {
+                // Still refresh repeat mode for play-once toggles.
+                try {
+                    cell.player?.repeatMode =
+                        if (playOnce) Player.REPEAT_MODE_OFF else Player.REPEAT_MODE_ONE
+                } catch (_: Exception) {
+                }
+                return@forEachIndexed
+            }
             val slot = delayIndex++
             handler.postDelayed({
                 if (intentionalRelease ||
@@ -316,7 +338,7 @@ class VideoGridRenderer(
                     return@postDelayed
                 }
                 try {
-                    replaceCellMedia(cell, cellW, cellH, gen, handler)
+                    replaceCellMedia(cell, cellW, cellH, gen, handler, isLead = index == 0)
                 } catch (t: Throwable) {
                     Log.e(TAG, "cell swap failed index=$index", t)
                 }
@@ -331,14 +353,16 @@ class VideoGridRenderer(
         cellW: Int,
         cellH: Int,
         gen: Int,
-        handler: Handler
+        handler: Handler,
+        isLead: Boolean
     ) {
         val player = cell.player
         if (player == null) {
-            startCellPlayer(cell, cellW, cellH, gen, handler)
+            startCellPlayer(cell, cellW, cellH, gen, handler, isLead = isLead)
             return
         }
         // Reuse decoder instance where possible — avoid stop()/release of the player.
+        player.repeatMode = if (playOnce) Player.REPEAT_MODE_OFF else Player.REPEAT_MODE_ONE
         player.setMediaItem(MediaItem.fromUri(cell.uri), 0L)
         player.prepare()
         player.playWhenReady = true
@@ -349,7 +373,8 @@ class VideoGridRenderer(
         cellW: Int,
         cellH: Int,
         gen: Int,
-        handler: Handler
+        handler: Handler,
+        isLead: Boolean
     ) {
         if (cell.player != null) return
         val surface = cell.decoderSurface ?: return
@@ -376,7 +401,7 @@ class VideoGridRenderer(
             .build()
             .apply {
                 setMediaItem(MediaItem.fromUri(cell.uri), 0L)
-                repeatMode = Player.REPEAT_MODE_ONE
+                repeatMode = if (playOnce) Player.REPEAT_MODE_OFF else Player.REPEAT_MODE_ONE
                 volume = 0f
             }
         exo.setVideoSurface(surface)
@@ -399,6 +424,16 @@ class VideoGridRenderer(
                         )
                     dirty.set(true)
                     handler.post { if (gen == generation.get()) drainAndDraw() }
+                }
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (!isLead || !playOnce || intentionalRelease) return
+                if (playbackState != Player.STATE_ENDED) return
+                if (!playOnceEnded.compareAndSet(false, true)) return
+                val cb = onPlaybackEnded ?: return
+                handler.post {
+                    if (gen == generation.get() && !intentionalRelease) cb()
                 }
             }
         })
@@ -494,6 +529,8 @@ class VideoGridRenderer(
         intentionalRelease = true
         generation.incrementAndGet()
         swapGeneration.incrementAndGet()
+        onPlaybackEnded = null
+        playOnceEnded.set(false)
         val handler = glHandler
         val thread = glThread
         glHandler = null
@@ -517,6 +554,8 @@ class VideoGridRenderer(
         intentionalRelease = true
         generation.incrementAndGet()
         swapGeneration.incrementAndGet()
+        onPlaybackEnded = null
+        playOnceEnded.set(false)
         val handler = glHandler
         val thread = glThread
         glHandler = null

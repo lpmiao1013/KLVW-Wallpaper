@@ -30,10 +30,10 @@ class ImageGridApplier @Inject constructor(
     private val displayUtils: DisplayUtils,
     private val mediaDisplayOverrides: MediaDisplayOverrideStore
 ) {
-    /** True when [target] (HOME/LOCK) has image grid enabled. */
+    /** True when [target] (HOME/LOCK) has image grid enabled (preset override > global). */
     suspend fun isEnabled(target: WallpaperTarget): Boolean {
         val screen = screenOf(target) ?: return false
-        return ImageGrid.isEnabled(prefs.imageGridMode(screen).first())
+        return ImageGrid.isEnabled(prefs.effectiveImageGridMode(screen))
     }
 
     /**
@@ -45,13 +45,14 @@ class ImageGridApplier @Inject constructor(
      */
     suspend fun tryAdvance(target: WallpaperTarget, fromDoubleTap: Boolean = false): Boolean {
         val screen = screenOf(target) ?: return false
-        val mode = ImageGrid.normalizeMode(prefs.imageGridMode(screen).first())
+        val mode = ImageGrid.normalizeMode(prefs.effectiveImageGridMode(screen))
         if (mode == ImageGrid.MODE_OFF) return false
         if (mode == ImageGrid.MODE_MANUAL && !fromDoubleTap) {
             // Fixed manual group: timer / unlock must not rotate.
             return true
         }
         if (mode == ImageGrid.MODE_MANUAL && fromDoubleTap) {
+            // Flipping global manual→auto; preset force-on stays auto via effective mode.
             prefs.setImageGridMode(screen, ImageGrid.MODE_AUTO)
         }
         return apply(screen, preferManual = false)
@@ -124,7 +125,7 @@ class ImageGridApplier @Inject constructor(
         manualUris: List<String>? = null,
         folderUriHint: String? = null
     ): Boolean {
-        val mode = ImageGrid.normalizeMode(prefs.imageGridMode(target).first())
+        val mode = ImageGrid.normalizeMode(prefs.effectiveImageGridMode(target))
         if (mode == ImageGrid.MODE_OFF) return false
 
         val folderUri = folderUriHint?.takeIf { it.isNotBlank() }
@@ -159,6 +160,8 @@ class ImageGridApplier @Inject constructor(
         val cellUriStrs = cellItems.map { it.uri.toString() }
         prefs.setImageGridCellUris(target, cellUriStrs)
 
+        // Prefer full-display buffer so collage aspect matches the wallpaper Surface.
+        displayUtils.suggestDesiredWallpaperSize()
         val metrics = displayUtils.getScreenMetrics()
         val overrides = mediaDisplayOverrides.overrides.first()
         val collageUri = composer.composeToCache(
@@ -173,9 +176,10 @@ class ImageGridApplier @Inject constructor(
             cacheTag = if (target == WallpaperTarget.LOCK) "lock" else "home"
         ) ?: return false
 
-        // Composite is already screen-fitted; force stretch + no rotate on the collage URI.
+        // Collage is already laid out per-cell. Use FILL (not stretch) so a slight
+        // Surface vs metrics mismatch crops instead of deforming the whole grid.
         val collageKey = collageUri.toString()
-        mediaDisplayOverrides.setScaleMode(collageKey, "stretch")
+        mediaDisplayOverrides.setScaleMode(collageKey, "fill")
         mediaDisplayOverrides.setRotateMode(collageKey, MediaDisplayOverrideStore.ROTATE_OFF)
 
         val need = cellUriStrs.size

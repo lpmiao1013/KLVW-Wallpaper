@@ -405,6 +405,49 @@ class SettingsPreferences @Inject constructor(
         WallpaperTarget.LOCK -> lockVideoGridCellUris
         else -> homeVideoGridCellUris
     }
+
+    /**
+     * Image grid mode for [target]: active preset's per-screen override wins over global.
+     */
+    suspend fun effectiveImageGridMode(target: WallpaperTarget): String {
+        val global = imageGridMode(target).first()
+        return PresetSlotConfig.effectiveGridMode(global, presetGridOverride(target))
+    }
+
+    /**
+     * Video grid mode for [target]: active preset's per-screen override wins over global.
+     */
+    suspend fun effectiveVideoGridMode(target: WallpaperTarget): String {
+        val global = videoGridMode(target).first()
+        return PresetSlotConfig.effectiveGridMode(global, presetGridOverride(target))
+    }
+
+    /** Flow of effective video-grid mode (for wallpaper engine collect). */
+    fun effectiveVideoGridModeFlow(target: WallpaperTarget): Flow<String> =
+        combine(
+            videoGridMode(target),
+            presetEnabled,
+            presetActiveSlot,
+            presetSlots
+        ) { global, enabled, slot, slots ->
+            val ov = if (enabled) {
+                val cfg = slots[PresetSlotConfig.normalizeSlot(slot)] ?: PresetSlotConfig()
+                if (target == WallpaperTarget.LOCK) cfg.lockGridEnabled else cfg.homeGridEnabled
+            } else null
+            PresetSlotConfig.effectiveGridMode(global, ov)
+        }.distinctUntilChanged()
+
+    private suspend fun presetGridOverride(target: WallpaperTarget): Boolean? {
+        if (!presetEnabled.first()) return null
+        if (target != WallpaperTarget.HOME && target != WallpaperTarget.LOCK) return null
+        val cfg = getPresetSlot(presetActiveSlot.first())
+        return when (target) {
+            WallpaperTarget.HOME -> cfg.homeGridEnabled
+            WallpaperTarget.LOCK -> cfg.lockGridEnabled
+            else -> null
+        }
+    }
+
     /** Screen-level unlock rotate (follows current media type). Legacy image|video OR-migrated. */
     val displayControlHome: Flow<Boolean> = context.dataStore.data.map { p ->
         p[Keys.DISPLAY_CONTROL_HOME]
@@ -527,6 +570,14 @@ class SettingsPreferences @Inject constructor(
         context.dataStore.edit {
             it[Keys.LOCK_WALLPAPER_URI] = uri
             it[Keys.LOCK_IS_VIDEO] = isVideo
+        }
+    }
+
+    /** Clear explicit lock wallpaper so the engine falls back to home. */
+    suspend fun clearLockWallpaper() {
+        context.dataStore.edit {
+            it.remove(Keys.LOCK_WALLPAPER_URI)
+            it.remove(Keys.LOCK_IS_VIDEO)
         }
     }
 
@@ -1283,6 +1334,15 @@ class SettingsPreferences @Inject constructor(
         updatePresetSlot(slot) {
             it.copy(lockSource = source.ifBlank { "file" }, lockUri = null)
         }
+    }
+
+    /** null = follow global; true = force grid on; false = force grid off. */
+    suspend fun setPresetHomeGridEnabled(slot: Int, enabled: Boolean?) {
+        updatePresetSlot(slot) { it.copy(homeGridEnabled = enabled) }
+    }
+
+    suspend fun setPresetLockGridEnabled(slot: Int, enabled: Boolean?) {
+        updatePresetSlot(slot) { it.copy(lockGridEnabled = enabled) }
     }
 
     /** @deprecated Prefer slot-aware APIs; writes slot 1 for callers not yet migrated. */

@@ -215,7 +215,7 @@ class KLVWallpaperServiceLock : WallpaperService() {
                         arrayOf(state, scale, ov, playOnceGlobal)
                     },
                     combine(
-                        prefs.lockVideoGridMode,
+                        prefs.effectiveVideoGridModeFlow(WallpaperTarget.LOCK),
                         prefs.lockVideoGridSize,
                         prefs.lockVideoGridCellUris
                     ) { mode, size, cells ->
@@ -288,6 +288,8 @@ class KLVWallpaperServiceLock : WallpaperService() {
                             val useGrid = ImageGrid.isEnabled(q.videoGridMode) &&
                                 q.videoGridCells.isNotEmpty()
                             if (useGrid) {
+                                val endedCb: (() -> Unit)? =
+                                    if (q.playOnce) {{ advanceAfterVideoEnded() }} else null
                                 val swapped = videoGridRenderer?.tryUpdateCells(
                                     cellUris = q.videoGridCells,
                                     gridSize = q.videoGridSize,
@@ -295,7 +297,9 @@ class KLVWallpaperServiceLock : WallpaperService() {
                                     rotateMismatchEnabled = q.rotateEn,
                                     rotateMismatchCw = q.rotateCw,
                                     sharpnessMode = sharpness,
-                                    overrides = q.overrides
+                                    overrides = q.overrides,
+                                    playOnce = q.playOnce,
+                                    onPlaybackEnded = endedCb
                                 ) == true
                                 if (swapped) {
                                     try { videoRenderer?.releaseSuspending() } catch (_: Throwable) {}
@@ -317,7 +321,9 @@ class KLVWallpaperServiceLock : WallpaperService() {
                                                 rotateMismatchEnabled = q.rotateEn,
                                                 rotateMismatchCw = q.rotateCw,
                                                 sharpnessMode = sharpness,
-                                                overrides = q.overrides
+                                                overrides = q.overrides,
+                                                playOnce = q.playOnce,
+                                                onPlaybackEnded = endedCb
                                             )
                                             true
                                         } catch (_: Throwable) {
@@ -339,9 +345,7 @@ class KLVWallpaperServiceLock : WallpaperService() {
                                             q.rotateCw,
                                             sharpness,
                                             playOnce = q.playOnce,
-                                            onPlaybackEnded = if (q.playOnce) {
-                                                { advanceAfterVideoEnded() }
-                                            } else null
+                                            onPlaybackEnded = endedCb
                                         )
                                     }
                                 }
