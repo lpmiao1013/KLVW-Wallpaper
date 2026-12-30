@@ -330,8 +330,10 @@ class VideoGridRenderer(
         val size = ImageGrid.normalizeSize(gridSize)
         val (c, r) = ImageGrid.colsRows(size)
         if (c != cols || r != rows || cells.size != c * r) return false
-        // Wait until initial stagger finished; otherwise race with startCellPlayer.
-        if (cells.any { it.player == null || it.decoderSurface == null }) return false
+        // Surfaces must exist. Players may still be warming via stagger — updating
+        // [Cell.uri] is enough for pending startCellPlayer; do NOT force full rebuild
+        // (that race made unlock/timer advances look like a no-op after 1.5s stagger).
+        if (cells.any { it.decoderSurface == null }) return false
         val uris = cellUris.map { it.trim() }.filter { it.isNotEmpty() }
         if (uris.isEmpty()) return false
         val resolved = List(cells.size) { i -> uris[i % uris.size] }
@@ -351,7 +353,10 @@ class VideoGridRenderer(
         val cellW = (screenW / cols).coerceAtLeast(1)
         val cellH = (screenH / rows).coerceAtLeast(1)
         val step = this.staggerMs
+        // Only cells that already have a player need an explicit media swap.
+        // Not-yet-started cells pick up the new URI from the pending startCellPlayer.
         val changeIndexes = ArrayList<Int>(cells.size)
+        var pendingStartsUpdated = 0
         cells.forEachIndexed { index, cell ->
             val newUri = newUris[index]
             if (sameMediaUri(cell.uri, newUri)) {
@@ -364,11 +369,19 @@ class VideoGridRenderer(
                 }
             } else {
                 cell.uri = newUri
-                changeIndexes.add(index)
+                if (cell.player != null) {
+                    changeIndexes.add(index)
+                } else {
+                    pendingStartsUpdated++
+                }
             }
         }
         if (changeIndexes.isEmpty()) {
-            Log.i(TAG, "in-place skip all ${cells.size} cells (same URI)")
+            Log.i(
+                TAG,
+                "in-place skip swap (same or pending-start only) " +
+                    "pendingUriUpdates=$pendingStartsUpdated/${cells.size}"
+            )
             return true
         }
         val swapId = swapGeneration.incrementAndGet()
@@ -390,7 +403,8 @@ class VideoGridRenderer(
         }
         Log.i(
             TAG,
-            "in-place swap cells=${changeIndexes.size}/${cells.size} stagger=${step}ms"
+            "in-place swap cells=${changeIndexes.size}/${cells.size} " +
+                "pendingUri=$pendingStartsUpdated stagger=${step}ms"
         )
         return true
     }

@@ -136,11 +136,39 @@ class VideoGridApplier @Inject constructor(
                 .filter { it.isNotBlank() }
             buildCellsFromManual(uris, items, folderUri, need)
         } else {
-            shuffleHistoryManager.pickNextMany(items, folderUri, FolderType.VIDEO, need)
+            // Prefer a group that differs from the current cells so unlock/timer
+            // always produces a visible change (image collage always gets a new URI;
+            // video grid can otherwise rewrite the same list and the engine no-ops).
+            val current = prefs.videoGridCellUris(target).first()
+                .map { it.trim() }.filter { it.isNotEmpty() }
+            var picked = shuffleHistoryManager.pickNextMany(
+                items, folderUri, FolderType.VIDEO, need
+            )
+            var attempt = 0
+            while (
+                attempt < 3 &&
+                picked.isNotEmpty() &&
+                current.isNotEmpty() &&
+                sameCellList(picked.map { it.uri.toString() }, current)
+            ) {
+                picked = shuffleHistoryManager.pickNextMany(
+                    items, folderUri, FolderType.VIDEO, need
+                )
+                attempt++
+            }
+            picked
         }
         if (cellItems.isEmpty()) return false
 
         return applyAndSet(target, folderUri, cellItems, size)
+    }
+
+    private fun sameCellList(a: List<String>, b: List<String>): Boolean {
+        if (a.size != b.size) return false
+        for (i in a.indices) {
+            if (a[i].trim() != b[i].trim()) return false
+        }
+        return true
     }
 
     private suspend fun applyAndSet(

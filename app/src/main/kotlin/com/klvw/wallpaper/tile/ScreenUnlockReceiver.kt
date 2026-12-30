@@ -5,10 +5,8 @@ import android.content.Context
 import android.content.Intent
 import com.klvw.wallpaper.data.model.FolderType
 import com.klvw.wallpaper.data.model.WallpaperTarget
-import com.klvw.wallpaper.data.prefs.MediaDisplayOverrideStore
 import com.klvw.wallpaper.data.prefs.SettingsPreferences
 import com.klvw.wallpaper.data.prefs.ShuffleHistoryManager
-import com.klvw.wallpaper.data.prefs.shouldSuppressAutoAdvanceForPlayOnce
 import com.klvw.wallpaper.data.repository.FolderRepository
 import com.klvw.wallpaper.data.repository.WallpaperRepository
 import com.klvw.wallpaper.schedule.ScheduleManager
@@ -32,7 +30,6 @@ class ScreenUnlockReceiver : BroadcastReceiver() {
         fun timerManager(): WallpaperTimerManager
         fun shuffleHistoryManager(): ShuffleHistoryManager
         fun scheduleManager(): ScheduleManager
-        fun mediaDisplayOverrides(): MediaDisplayOverrideStore
         fun imageGridApplier(): com.klvw.wallpaper.data.repository.ImageGridApplier
         fun videoGridApplier(): com.klvw.wallpaper.data.repository.VideoGridApplier
     }
@@ -48,17 +45,12 @@ class ScreenUnlockReceiver : BroadcastReceiver() {
                 val prefs = ep.prefs()
                 if (!prefs.appEnabled.first()) return@launch
 
-                val overrides = ep.mediaDisplayOverrides().overrides.first()
                 // Screen-level unlock: follow current media type + scheme priority.
-                // Skip while current video has play-once (resume after that clip advances).
-                val appliedHome = if (prefs.displayControlHome.first() &&
-                    !shouldSuppressAutoAdvanceForPlayOnce(prefs, overrides, WallpaperTarget.HOME)
-                ) {
+                // Play-once does not suppress unlock (same for single video and video grid).
+                val appliedHome = if (prefs.displayControlHome.first()) {
                     applyCurrentTypeForScreen(WallpaperTarget.HOME, ep)
                 } else false
-                val appliedLock = if (prefs.displayControlLock.first() &&
-                    !shouldSuppressAutoAdvanceForPlayOnce(prefs, overrides, WallpaperTarget.LOCK)
-                ) {
+                val appliedLock = if (prefs.displayControlLock.first()) {
                     applyCurrentTypeForScreen(WallpaperTarget.LOCK, ep)
                 } else false
 
