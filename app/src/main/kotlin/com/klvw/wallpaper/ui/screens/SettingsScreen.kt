@@ -15,6 +15,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items as lazyItems
@@ -52,6 +53,7 @@ import com.klvw.wallpaper.wear.WatchPopupItem
 import com.klvw.wallpaper.wear.toWatchJsonString
 import com.klvw.wallpaper.tile.PujieWatchFacePreset.Companion.toJsonString
 import com.klvw.wallpaper.data.model.ImageGrid
+import com.klvw.wallpaper.data.model.VideoGridStagger
 import com.klvw.wallpaper.data.model.VideoSharpnessMode
 import com.klvw.wallpaper.data.model.WallpaperTarget
 import com.klvw.wallpaper.ui.theme.SurfaceGlass
@@ -1844,6 +1846,29 @@ private fun VideoGridSettingsSection(viewModel: WallpaperViewModel) {
             onMode = { viewModel.setVideoGridMode(WallpaperTarget.LOCK, it) },
             onSize = { viewModel.setVideoGridSize(WallpaperTarget.LOCK, it) }
         )
+        HorizontalDivider(thickness = 0.5.dp)
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("解码错峰", style = MaterialTheme.typography.bodyMedium)
+            Text(
+                "桌面与锁屏共用。多格依次启动/换片的间隔，缩短峰值解码压力；双开时不会自动加大错峰。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                VideoGridStagger.OPTIONS_MS.forEach { ms ->
+                    FilterChip(
+                        selected = state.videoGridStaggerMs == ms,
+                        onClick = { viewModel.setVideoGridStaggerMs(ms) },
+                        label = { Text(VideoGridStagger.labelZh(ms)) }
+                    )
+                }
+            }
+        }
     }
 }
 

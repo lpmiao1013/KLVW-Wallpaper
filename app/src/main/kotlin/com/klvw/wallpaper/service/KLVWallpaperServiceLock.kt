@@ -1,5 +1,6 @@
 package com.klvw.wallpaper.service
 
+import android.app.KeyguardManager
 import android.app.WallpaperColors
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -10,6 +11,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.PowerManager
 import android.service.wallpaper.WallpaperService
 import android.view.SurfaceHolder
 import com.klvw.wallpaper.data.model.FolderType
@@ -50,7 +52,9 @@ private data class LockCollectParams(
     val videoGridMode: String,
     val videoGridSize: Int,
     val videoGridCells: List<String>,
-    val overrides: Map<String, com.klvw.wallpaper.data.prefs.MediaDisplayOverride>
+    val overrides: Map<String, com.klvw.wallpaper.data.prefs.MediaDisplayOverride>,
+    val staggerMs: Long,
+    val dualPressure: Boolean
 )
 
 @AndroidEntryPoint
@@ -98,12 +102,30 @@ class KLVWallpaperServiceLock : WallpaperService() {
         @Volatile private var lastRotateOverride: String? = null
         @Volatile private var lastRotateEn = false
         @Volatile private var lastRotateCw = true
+        /** Prefer OEM [onVisibilityChanged]; fall back to keyguard/screen when unreliable. */
+        @Volatile private var oemVisibilityKnown = false
+        @Volatile private var oemVisible = false
 
-        private val screenOffReceiver = object : BroadcastReceiver() {
+        private val screenVisibilityReceiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context, intent: Intent) {
-                if (intent.action == Intent.ACTION_SCREEN_OFF && isVideo) {
-                    videoRenderer?.pause()
-                    videoGridRenderer?.pause()
+                when (intent.action) {
+                    Intent.ACTION_SCREEN_OFF -> {
+                        if (isVideo) {
+                            videoRenderer?.pause()
+                            videoGridRenderer?.pause()
+                        }
+                    }
+                    Intent.ACTION_USER_PRESENT -> {
+                        // Unlocked to home — force pause. Drop OEM latch so a later
+                        // re-lock can resume via keyguard fallback until OEM reports again.
+                        if (isVideo) {
+                            oemVisibilityKnown = false
+                            oemVisible = false
+                            videoRenderer?.pause()
+                            videoGridRenderer?.pause()
+                        }
+                    }
+                    Intent.ACTION_SCREEN_ON -> applyLockPlaybackVisibility()
                 }
             }
         }
@@ -133,8 +155,12 @@ class KLVWallpaperServiceLock : WallpaperService() {
         override fun onSurfaceCreated(holder: SurfaceHolder) {
             super.onSurfaceCreated(holder)
             registerReceiver(
-                screenOffReceiver,
-                IntentFilter(Intent.ACTION_SCREEN_OFF),
+                screenVisibilityReceiver,
+                IntentFilter().apply {
+                    addAction(Intent.ACTION_SCREEN_OFF)
+                    addAction(Intent.ACTION_SCREEN_ON)
+                    addAction(Intent.ACTION_USER_PRESENT)
+                },
                 Context.RECEIVER_NOT_EXPORTED
             )
             registerReceiver(
@@ -221,25 +247,36 @@ class KLVWallpaperServiceLock : WallpaperService() {
                     ) { mode, size, cells ->
                         Triple(mode, size, cells)
                     },
-                    prefs.rotateMismatchEnabled,
-                    prefs.rotateMismatchCw,
-                    prefs.videoSharpnessMode
-                ) { pack, grid, rotateEn, rotateCw, sharpness ->
+                    combine(
+                        prefs.rotateMismatchEnabled,
+                        prefs.rotateMismatchCw,
+                        prefs.videoSharpnessMode,
+                        prefs.videoGridStaggerMs
+                    ) { rotateEn, rotateCw, sharpness, stagger ->
+                        arrayOf(rotateEn, rotateCw, sharpness, stagger)
+                    },
+                    prefs.effectiveVideoGridModeFlow(WallpaperTarget.HOME)
+                ) { pack, grid, rotatePack, homeGridMode ->
                     @Suppress("UNCHECKED_CAST")
                     val state = pack[0] as Pair<String?, Boolean>
                     val globalScale = pack[1] as String
                     @Suppress("UNCHECKED_CAST")
                     val ov = pack[2] as Map<String, com.klvw.wallpaper.data.prefs.MediaDisplayOverride>
                     val playOnceGlobal = pack[3] as Boolean
+                    val rotateEn = rotatePack[0] as Boolean
+                    val rotateCw = rotatePack[1] as Boolean
+                    val sharpness = rotatePack[2] as String
+                    val staggerMs = rotatePack[3] as Long
                     val uri = state.first
                     val scale = MediaDisplayOverrideStore.resolveScalePref(uri, globalScale, ov)
                     val rotateOv = MediaDisplayOverrideStore.rotateOverrideOf(uri, ov)
                     val playOnce = state.second && MediaDisplayOverrideStore.resolvePlayOnce(
                         uri, playOnceGlobal, ov
                     )
+                    val dualPressure = ImageGrid.isEnabled(homeGridMode)
                     LockCollectParams(
                         uri, state.second, scale, rotateOv, rotateEn, rotateCw, sharpness, playOnce,
-                        grid.first, grid.second, grid.third, ov
+                        grid.first, grid.second, grid.third, ov, staggerMs, dualPressure
                     )
                 }.distinctUntilChanged { a, b ->
                     a.uri == b.uri &&
@@ -256,7 +293,9 @@ class KLVWallpaperServiceLock : WallpaperService() {
                                 (
                                     a.videoGridMode == b.videoGridMode &&
                                         a.videoGridSize == b.videoGridSize &&
-                                        a.videoGridCells == b.videoGridCells
+                                        a.videoGridCells == b.videoGridCells &&
+                                        a.staggerMs == b.staggerMs &&
+                                        a.dualPressure == b.dualPressure
                                     )
                             )
                 }.collect { q ->
@@ -299,7 +338,9 @@ class KLVWallpaperServiceLock : WallpaperService() {
                                     sharpnessMode = sharpness,
                                     overrides = q.overrides,
                                     playOnce = q.playOnce,
-                                    onPlaybackEnded = endedCb
+                                    onPlaybackEnded = endedCb,
+                                    staggerMs = q.staggerMs,
+                                    dualPressure = q.dualPressure
                                 ) == true
                                 if (swapped) {
                                     try { videoRenderer?.releaseSuspending() } catch (_: Throwable) {}
@@ -323,7 +364,9 @@ class KLVWallpaperServiceLock : WallpaperService() {
                                                 sharpnessMode = sharpness,
                                                 overrides = q.overrides,
                                                 playOnce = q.playOnce,
-                                                onPlaybackEnded = endedCb
+                                                onPlaybackEnded = endedCb,
+                                                staggerMs = q.staggerMs,
+                                                dualPressure = q.dualPressure
                                             )
                                             true
                                         } catch (_: Throwable) {
@@ -382,6 +425,7 @@ class KLVWallpaperServiceLock : WallpaperService() {
                                 sh
                             )
                         }
+                        if (q.isVideo) applyLockPlaybackVisibility()
                         loadColorsAsync(Uri.parse(uri), q.isVideo)
                     } catch (e: kotlinx.coroutines.CancellationException) {
                         throw e
@@ -431,14 +475,32 @@ class KLVWallpaperServiceLock : WallpaperService() {
 
         override fun onVisibilityChanged(visible: Boolean) {
             super.onVisibilityChanged(visible)
-            if (isVideo) {
-                if (visible) {
-                    videoGridRenderer?.resume()
-                    videoRenderer?.resume()
-                } else {
-                    videoGridRenderer?.pause()
-                    videoRenderer?.pause()
-                }
+            oemVisibilityKnown = true
+            oemVisible = visible
+            applyLockPlaybackVisibility()
+        }
+
+        /**
+         * Pause lock decode when not on the lock screen.
+         * Prefer OEM visibility; if never reported, fall back to screen-on + keyguard locked.
+         */
+        private fun applyLockPlaybackVisibility() {
+            if (!isVideo) return
+            val shouldPlay = if (oemVisibilityKnown) {
+                oemVisible
+            } else {
+                val pm = applicationContext.getSystemService(PowerManager::class.java)
+                val km = applicationContext.getSystemService(KeyguardManager::class.java)
+                val screenOn = pm?.isInteractive != false
+                val locked = km?.isKeyguardLocked == true
+                screenOn && locked
+            }
+            if (shouldPlay) {
+                videoGridRenderer?.resume()
+                videoRenderer?.resume()
+            } else {
+                videoGridRenderer?.pause()
+                videoRenderer?.pause()
             }
         }
 
@@ -468,7 +530,7 @@ class KLVWallpaperServiceLock : WallpaperService() {
 
         override fun onSurfaceDestroyed(holder: SurfaceHolder) {
             super.onSurfaceDestroyed(holder)
-            try { unregisterReceiver(screenOffReceiver) } catch (_: Exception) {}
+            try { unregisterReceiver(screenVisibilityReceiver) } catch (_: Exception) {}
             try { unregisterReceiver(userStartReceiver) } catch (_: Exception) {}
             advanceJob?.cancel()
             advanceJob = null
@@ -485,7 +547,7 @@ class KLVWallpaperServiceLock : WallpaperService() {
 
         override fun onDestroy() {
             super.onDestroy()
-            try { unregisterReceiver(screenOffReceiver) } catch (_: Exception) {}
+            try { unregisterReceiver(screenVisibilityReceiver) } catch (_: Exception) {}
             try { unregisterReceiver(userStartReceiver) } catch (_: Exception) {}
             advanceJob?.cancel()
             advanceJob = null

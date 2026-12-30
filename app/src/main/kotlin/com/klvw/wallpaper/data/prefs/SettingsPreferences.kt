@@ -10,6 +10,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import com.klvw.wallpaper.data.model.FolderType
 import com.klvw.wallpaper.data.model.ImageGrid
+import com.klvw.wallpaper.data.model.VideoGridStagger
 import com.klvw.wallpaper.data.model.WallpaperTarget
 import com.klvw.wallpaper.preset.PresetSlotConfig
 import kotlinx.coroutines.flow.Flow
@@ -145,6 +146,8 @@ class SettingsPreferences @Inject constructor(
         val SCHEDULE_GROUPS_JSON = stringPreferencesKey("schedule_groups_json")
         // Video sharpness: power | standard | quality
         val VIDEO_SHARPNESS_MODE = stringPreferencesKey("video_sharpness_mode")
+        /** Video-grid decoder stagger ms (global): 1000/1500/2000/2500/3000. */
+        val VIDEO_GRID_STAGGER_MS = longPreferencesKey("video_grid_stagger_ms")
         // Scene preset (highest priority override) — up to 3 mutually exclusive slots
         val PRESET_ENABLED = booleanPreferencesKey("preset_enabled")
         /** Active slot 1..3 while enabled; ignored when disabled. */
@@ -293,6 +296,10 @@ class SettingsPreferences @Inject constructor(
     /** power | standard | quality — default standard. */
     val videoSharpnessMode: Flow<String> = context.dataStore.data
         .map { it[Keys.VIDEO_SHARPNESS_MODE] ?: "standard" }
+        .distinctUntilChanged()
+    /** Global home+lock video-grid stagger between cell decoder starts / swaps. */
+    val videoGridStaggerMs: Flow<Long> = context.dataStore.data
+        .map { VideoGridStagger.normalize(it[Keys.VIDEO_GRID_STAGGER_MS] ?: VideoGridStagger.DEFAULT_MS) }
         .distinctUntilChanged()
     val presetEnabled: Flow<Boolean> = context.dataStore.data
         .map { it[Keys.PRESET_ENABLED] ?: false }
@@ -1213,6 +1220,11 @@ class SettingsPreferences @Inject constructor(
 
     suspend fun setVideoSharpnessMode(value: String) {
         context.dataStore.edit { it[Keys.VIDEO_SHARPNESS_MODE] = value }
+    }
+
+    suspend fun setVideoGridStaggerMs(ms: Long) {
+        val normalized = VideoGridStagger.normalize(ms)
+        context.dataStore.edit { it[Keys.VIDEO_GRID_STAGGER_MS] = normalized }
     }
 
     suspend fun setScheduleGroupsJson(json: String) {
