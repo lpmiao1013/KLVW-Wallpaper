@@ -41,6 +41,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -527,8 +528,17 @@ class KLVWallpaperService : WallpaperService() {
             if (useVideo &&
                 !VideoMinPlayHold.allowsAdvance(WallpaperTarget.HOME, bypass = userDoubleTap)
             ) {
-                if (!userDoubleTap) restartCurrentVideoForMinHold()
-                return
+                if (userDoubleTap) return
+                // Match lock: await seamless-loop restart before waiting out the hold.
+                withContext(Dispatchers.Main) {
+                    try {
+                        videoGridRenderer?.restartLeadFromStartForMinHold()
+                            ?: videoRenderer?.restartFromStartForMinHold()
+                    } catch (_: Throwable) {
+                    }
+                }
+                delay(VideoMinPlayHold.remainingMs(WallpaperTarget.HOME).coerceAtLeast(100L))
+                if (!VideoMinPlayHold.allowsAdvance(WallpaperTarget.HOME)) return
             }
             val gridHandled = when (type) {
                 FolderType.IMAGE ->
@@ -549,16 +559,6 @@ class KLVWallpaperService : WallpaperService() {
             val items = folderRepository.getItemsFromFolder(folderUri, type)
             val item = shuffleHistoryManager.pickNext(items, folderUri, type) ?: return
             wallpaperRepository.setWallpaper(item, WallpaperTarget.HOME)
-        }
-
-        private fun restartCurrentVideoForMinHold() {
-            scope.launch(Dispatchers.Main) {
-                try {
-                    videoGridRenderer?.restartLeadFromStartForMinHold()
-                        ?: videoRenderer?.restartFromStartForMinHold()
-                } catch (_: Throwable) {
-                }
-            }
         }
 
         override fun onSurfaceDestroyed(holder: SurfaceHolder) {

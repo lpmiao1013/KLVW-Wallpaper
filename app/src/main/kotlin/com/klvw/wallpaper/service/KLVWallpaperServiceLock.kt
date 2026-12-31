@@ -34,6 +34,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -512,7 +513,7 @@ class KLVWallpaperServiceLock : WallpaperService() {
             advanceJob = scope.launch(Dispatchers.IO) {
                 try {
                     if (!prefs.appEnabled.first()) return@launch
-                    // Hold first: never leave play-once stuck on ENDED when advance is blocked.
+                    // Hold first: keep seamless loop, wait out global hold, then retry once.
                     if (!VideoMinPlayHold.allowsAdvance(WallpaperTarget.LOCK)) {
                         withContext(Dispatchers.Main) {
                             try {
@@ -521,7 +522,10 @@ class KLVWallpaperServiceLock : WallpaperService() {
                             } catch (_: Throwable) {
                             }
                         }
-                        return@launch
+                        delay(
+                            VideoMinPlayHold.remainingMs(WallpaperTarget.LOCK).coerceAtLeast(100L)
+                        )
+                        if (!VideoMinPlayHold.allowsAdvance(WallpaperTarget.LOCK)) return@launch
                     }
                     // Play-once: flip manual→auto, but never bypass the 10s source hold.
                     if (videoGridApplier.tryAdvance(

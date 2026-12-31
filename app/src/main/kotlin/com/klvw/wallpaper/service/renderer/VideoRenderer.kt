@@ -97,6 +97,12 @@ class VideoRenderer(
     private val endedNotified = AtomicBoolean(false)
     /** Wall-clock start of this source (for fixed 10s min-hold before play-once advance). */
     @Volatile private var sourceStartedElapsedMs = 0L
+    /**
+     * Play-once saw ENDED before the 10s hold elapsed (short clip). Seamless
+     * [Player.REPEAT_MODE_ONE] until hold expiry, then cut (mid-loop OK).
+     */
+    private val shortPadActive = AtomicBoolean(false)
+    private var holdCutRunnable: Runnable? = null
     /** Final clockwise degrees after override/global resolve: 0 / 90 / 180 / 270. */
     private var rotateDegreesCw = 0
     private var videoW = 0
@@ -155,9 +161,9 @@ class VideoRenderer(
         }
         override fun onPlaybackStateChanged(playbackState: Int) {
             if (playbackState == Player.STATE_ENDED && playOnce && !intentionalRelease) {
-                // Short clips: loop from start until the source has been used ≥10s.
+                // Short clip: first ENDED before 10s → seamless loop, cut when hold elapses.
                 if (VideoMinPlayHold.stillHolding(sourceStartedElapsedMs)) {
-                    restartFromStartForMinHold()
+                    enterShortPadLoop()
                     return
                 }
                 notifyPlaybackEnded()
@@ -179,6 +185,7 @@ class VideoRenderer(
 
     private fun notifyPlaybackEnded() {
         if (!endedNotified.compareAndSet(false, true)) return
+        cancelShortPad()
         val cb = onPlaybackEnded ?: return
         // Deliver on main so Engine can launch coroutines safely.
         Handler(Looper.getMainLooper()).post {
@@ -215,6 +222,7 @@ class VideoRenderer(
         release()
         intentionalRelease = false
         endedNotified.set(false)
+        // release() already cancelShortPad(); clock starts for this load.
         sourceStartedElapsedMs = SystemClock.elapsedRealtime()
         val gen = generation.incrementAndGet()
         surfaceHolder = holder
@@ -421,20 +429,63 @@ class VideoRenderer(
     fun resume() = postToPlayerThread { try { player?.play() } catch (_: Exception) {} }
 
     /**
-     * Loop this source from the beginning without resetting the min-hold clock.
-     * Used while padding to 10s and if a play-once advance is blocked after ENDED.
+     * Seamless loop without resetting the min-hold clock (engine hold-blocked recovery).
+     * Arms hold-cut only while local hold remains (avoid rem=0 → re-notify spin).
      */
     fun restartFromStartForMinHold() {
+        enterShortPadLoop(armHoldCut = VideoMinPlayHold.stillHolding(sourceStartedElapsedMs))
+    }
+
+    /**
+     * Short-clip pad: [Player.REPEAT_MODE_ONE] so the last frame never freezes.
+     * @param armHoldCut when true, cut (mid-loop OK) once wall-clock hold elapses.
+     */
+    private fun enterShortPadLoop(armHoldCut: Boolean = true) {
+        if (intentionalRelease || !playOnce) return
         endedNotified.set(false)
+        shortPadActive.set(true)
         postToPlayerThread {
             try {
                 val p = player ?: return@postToPlayerThread
+                // REPEAT_ONE is far more reliable than ENDED→seek→prepare on many OEMs.
+                p.repeatMode = Player.REPEAT_MODE_ONE
                 p.seekTo(0L)
-                p.repeatMode = if (playOnce) Player.REPEAT_MODE_OFF else Player.REPEAT_MODE_ONE
-                p.prepare()
                 p.playWhenReady = true
             } catch (_: Exception) {
             }
+        }
+        if (armHoldCut) scheduleHoldCut()
+    }
+
+    private fun scheduleHoldCut() {
+        val handler = glHandler ?: Handler(Looper.getMainLooper())
+        holdCutRunnable?.let { handler.removeCallbacks(it) }
+        val rem = VideoMinPlayHold.remainingMs(sourceStartedElapsedMs)
+        val gen = generation.get()
+        val r = Runnable {
+            if (intentionalRelease || gen != generation.get()) return@Runnable
+            if (!playOnce || !shortPadActive.get()) return@Runnable
+            notifyPlaybackEnded()
+        }
+        holdCutRunnable = r
+        if (rem <= 0L) {
+            handler.post(r)
+        } else {
+            handler.postDelayed(r, rem)
+        }
+    }
+
+    private fun cancelShortPad() {
+        shortPadActive.set(false)
+        val r = holdCutRunnable ?: return
+        holdCutRunnable = null
+        try {
+            glHandler?.removeCallbacks(r)
+        } catch (_: Exception) {
+        }
+        try {
+            Handler(Looper.getMainLooper()).removeCallbacks(r)
+        } catch (_: Exception) {
         }
     }
 
@@ -513,6 +564,7 @@ class VideoRenderer(
     fun release() {
         intentionalRelease = true
         onPlaybackEnded = null
+        cancelShortPad()
         generation.incrementAndGet()
         val handler = glHandler
         val thread = glThread
@@ -543,6 +595,7 @@ class VideoRenderer(
     suspend fun releaseSuspending() {
         intentionalRelease = true
         onPlaybackEnded = null
+        cancelShortPad()
         generation.incrementAndGet()
         val handler = glHandler
         val thread = glThread

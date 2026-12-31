@@ -90,6 +90,12 @@ class VideoGridRenderer(
     /** Wall-clock start of this grid group (10s min-hold before play-once advance). */
     @Volatile private var sourceStartedElapsedMs = 0L
     /**
+     * Lead ENDED before hold elapsed → seamless pad; cut whole group when hold expires
+     * (mid-loop OK). Non-lead short cells also seamless-loop so they never freeze.
+     */
+    private val shortPadActive = AtomicBoolean(false)
+    private var holdCutRunnable: Runnable? = null
+    /**
      * After lead [replaceCellMedia] / restart, ignore STATE_ENDED until the new item reaches
      * READY/BUFFERING. Exo often emits a spurious ENDED for the previous item on setMediaItem;
      * clearing via handler.post alone can race and still eat [playOnceEnded].
@@ -206,6 +212,7 @@ class VideoGridRenderer(
         this.dualPressure = dualPressure
         playOnceEnded.set(false)
         awaitReadyAfterLeadReplace.set(false)
+        // release() already cancelShortPad(); clock starts for this load.
         sourceStartedElapsedMs = SystemClock.elapsedRealtime()
 
         val size = ImageGrid.normalizeSize(gridSize)
@@ -400,6 +407,7 @@ class VideoGridRenderer(
             return true
         }
         // New group: restart the 10s source hold clock.
+        cancelShortPad()
         sourceStartedElapsedMs = SystemClock.elapsedRealtime()
         val swapId = swapGeneration.incrementAndGet()
         changeIndexes.forEachIndexed { delayIndex, index ->
@@ -516,22 +524,33 @@ class VideoGridRenderer(
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (!isLead || intentionalRelease) return
-                if (playbackState == Player.STATE_READY ||
-                    playbackState == Player.STATE_BUFFERING
-                ) {
-                    if (awaitReadyAfterLeadReplace.compareAndSet(true, false)) {
-                        playOnceEnded.set(false)
+                if (intentionalRelease || !playOnce) return
+                if (isLead) {
+                    if (playbackState == Player.STATE_READY ||
+                        playbackState == Player.STATE_BUFFERING
+                    ) {
+                        if (awaitReadyAfterLeadReplace.compareAndSet(true, false)) {
+                            playOnceEnded.set(false)
+                        }
                     }
+                    if (awaitReadyAfterLeadReplace.get()) return
                 }
-                if (awaitReadyAfterLeadReplace.get()) return
                 if (playbackState != Player.STATE_ENDED) return
-                // Short clips / short lead: loop until this group has been used ≥10s.
+                // Every cell: short clips must seamless-loop (no freeze on last frame).
                 if (VideoMinPlayHold.stillHolding(sourceStartedElapsedMs)) {
-                    restartLeadIfPlayOnceEnded()
+                    enterCellShortPad(cell)
+                    if (isLead) {
+                        shortPadActive.set(true)
+                        scheduleHoldCut(gen)
+                    }
                     return
                 }
-                notifyPlayOnceEnded(gen)
+                if (isLead) {
+                    notifyPlayOnceEnded(gen)
+                } else {
+                    // Hold met, waiting for lead/group swap — keep non-lead alive.
+                    enterCellShortPad(cell)
+                }
             }
         })
         exo.prepare()
@@ -543,8 +562,23 @@ class VideoGridRenderer(
     private fun notifyPlayOnceEnded(gen: Int) {
         if (!playOnce || intentionalRelease) return
         if (awaitReadyAfterLeadReplace.get()) return
+        deliverPlayOnceEnded(gen)
+    }
+
+    /**
+     * Hold-cut path must not be swallowed by [awaitReadyAfterLeadReplace]
+     * (otherwise short-pad timer fires once and never advances).
+     */
+    private fun forceNotifyPlayOnceEnded(gen: Int) {
+        if (!playOnce || intentionalRelease) return
+        awaitReadyAfterLeadReplace.set(false)
+        deliverPlayOnceEnded(gen)
+    }
+
+    private fun deliverPlayOnceEnded(gen: Int) {
         if (gen != generation.get()) return
         if (!playOnceEnded.compareAndSet(false, true)) return
+        cancelShortPad()
         val cb = onPlaybackEnded ?: return
         Handler(Looper.getMainLooper()).post {
             if (gen != generation.get() || intentionalRelease) return@post
@@ -555,40 +589,74 @@ class VideoGridRenderer(
         }
     }
 
+    /** Same-URI no-op while lead already ENDED — pad so play-once can finish. */
     private fun restartLeadIfPlayOnceEnded() {
         if (!playOnce || intentionalRelease) return
         val lead = cells.firstOrNull() ?: return
-        val player = lead.player ?: return
         val ended = try {
-            player.playbackState == Player.STATE_ENDED
+            lead.player?.playbackState == Player.STATE_ENDED
         } catch (_: Exception) {
             false
         }
         if (!ended) return
-        restartLeadFromStart()
+        padLeadForMinHold()
     }
 
     /**
-     * Restart lead from 0 without resetting the group min-hold clock.
-     * Public so the engine can recover if play-once advance is hold-blocked after ENDED.
+     * Seamless lead loop without resetting the group min-hold clock.
+     * Arms hold-cut only while local hold remains (no rem=0 re-notify spin).
      */
     fun restartLeadFromStartForMinHold() {
         if (intentionalRelease) return
-        restartLeadFromStart()
+        padLeadForMinHold()
     }
 
-    private fun restartLeadFromStart() {
+    private fun padLeadForMinHold() {
         val lead = cells.firstOrNull() ?: return
-        val player = lead.player ?: return
-        awaitReadyAfterLeadReplace.set(true)
+        enterCellShortPad(lead)
+        shortPadActive.set(true)
+        if (VideoMinPlayHold.stillHolding(sourceStartedElapsedMs)) {
+            scheduleHoldCut(generation.get())
+        }
+    }
+
+    /** Seamless loop one cell (REPEAT_ONE + seek 0) — no last-frame freeze. */
+    private fun enterCellShortPad(cell: Cell) {
+        if (intentionalRelease) return
+        val player = cell.player ?: return
         playOnceEnded.set(false)
         try {
+            player.repeatMode = Player.REPEAT_MODE_ONE
             player.seekTo(0L)
-            player.repeatMode = if (playOnce) Player.REPEAT_MODE_OFF else Player.REPEAT_MODE_ONE
-            player.prepare()
             player.playWhenReady = !playbackPaused.get()
         } catch (_: Exception) {
-            awaitReadyAfterLeadReplace.set(false)
+        }
+    }
+
+    private fun scheduleHoldCut(gen: Int) {
+        val handler = glHandler ?: Handler(Looper.getMainLooper())
+        holdCutRunnable?.let { handler.removeCallbacks(it) }
+        val rem = VideoMinPlayHold.remainingMs(sourceStartedElapsedMs)
+        val r = Runnable {
+            if (intentionalRelease || gen != generation.get()) return@Runnable
+            if (!playOnce || !shortPadActive.get()) return@Runnable
+            forceNotifyPlayOnceEnded(gen)
+        }
+        holdCutRunnable = r
+        if (rem <= 0L) handler.post(r) else handler.postDelayed(r, rem)
+    }
+
+    private fun cancelShortPad() {
+        shortPadActive.set(false)
+        val r = holdCutRunnable ?: return
+        holdCutRunnable = null
+        try {
+            glHandler?.removeCallbacks(r)
+        } catch (_: Exception) {
+        }
+        try {
+            Handler(Looper.getMainLooper()).removeCallbacks(r)
+        } catch (_: Exception) {
         }
     }
 
@@ -698,6 +766,7 @@ class VideoGridRenderer(
     fun release() {
         intentionalRelease = true
         playbackPaused.set(false)
+        cancelShortPad()
         generation.incrementAndGet()
         swapGeneration.incrementAndGet()
         onPlaybackEnded = null
@@ -725,6 +794,7 @@ class VideoGridRenderer(
     suspend fun releaseSuspending() {
         intentionalRelease = true
         playbackPaused.set(false)
+        cancelShortPad()
         generation.incrementAndGet()
         swapGeneration.incrementAndGet()
         onPlaybackEnded = null

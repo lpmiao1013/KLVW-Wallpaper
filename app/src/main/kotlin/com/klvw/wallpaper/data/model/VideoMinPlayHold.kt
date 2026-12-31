@@ -61,4 +61,21 @@ object VideoMinPlayHold {
         if (startedElapsedRealtime <= 0L) return false
         return SystemClock.elapsedRealtime() - startedElapsedRealtime < MIN_MS
     }
+
+    /** Ms until [MIN_MS] elapses from [startedElapsedRealtime]; 0 if already due. */
+    fun remainingMs(startedElapsedRealtime: Long): Long {
+        if (startedElapsedRealtime <= 0L) return 0L
+        val left = MIN_MS - (SystemClock.elapsedRealtime() - startedElapsedRealtime)
+        return left.coerceAtLeast(0L)
+    }
+
+    /** Ms until screen hold elapses; 0 if missing mark or already due. */
+    fun remainingMs(target: WallpaperTarget): Long {
+        val screen = when (target) {
+            WallpaperTarget.HOME, WallpaperTarget.LOCK -> target
+            WallpaperTarget.BOTH -> WallpaperTarget.HOME
+        }
+        val started = startedElapsedMs[screen] ?: return 0L
+        return remainingMs(started)
+    }
 }
